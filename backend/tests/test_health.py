@@ -13,11 +13,14 @@ def test_health() -> None:
 
 def test_health_openapi_response_schema() -> None:
     schema = app.openapi()
-    response_schema = schema["paths"]["/health"]["get"]["responses"]["200"][
-        "content"
-    ]["application/json"]["schema"]
+    response_schema = schema["paths"]["/health"]["get"]["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]
 
     assert response_schema == {"$ref": "#/components/schemas/HealthResponse"}
-    assert schema["components"]["schemas"]["HealthResponse"]["properties"]["status"][
-        "const"
-    ] == "ok"
+    assert (
+        schema["components"]["schemas"]["HealthResponse"]["properties"]["status"][
+            "const"
+        ]
+        == "ok"
+    )
