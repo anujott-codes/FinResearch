@@ -1,0 +1,70 @@
+# Secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+/backend/build/
+/backend/dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.ipynb_checkpoints/
+
+# Celery / Redis
+celerybeat-schedule*
+celerybeat.pid
+dump.rdb
+
+# LangGraph
+.langgraph_api/
+
+# Next.js
+node_modules/
+/frontend/.next/
+/frontend/out/
+/frontend/build/
+/frontend/coverage/
+/frontend/next-env.d.ts
+*.tsbuildinfo
+.vercel
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local data (Chroma, Postgres, uploads, SEC filings, generated reports)
+/data/
+/backend/data/
+/backend/storage/
+/backend/uploads/
+/chroma_data/
+/backend/chroma_data/
+*.sqlite3
+*.dump
+*.sql.gz
+
+# Docker
+docker-compose.override.yml
+
+# Logs
+*.log
+logs/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
