@@ -1,4 +1,3 @@
-
 ---
 name: create-spec
 description: Creates an implementation-ready specification for a user-provided task by analyzing AGENTS.md, project architecture, and the relevant codebase. Use when planning a new feature, bug fix, refactor, or implementation task.

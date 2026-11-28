@@ -1,4 +1,3 @@
-
 ---
 name: verify-spec
 description: Independently verifies a completed implementation against its specification in specs/, AGENTS.md, acceptance criteria, and project standards. Marks the specification as COMPLETED only after all mandatory verification checks pass.
