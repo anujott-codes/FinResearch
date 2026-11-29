@@ -1,0 +1,69 @@
+from pathlib import Path
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
+
+
+class DatabaseSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE, extra="ignore", hide_input_in_errors=True
+    )
+
+    database_url: SecretStr
+
+    @field_validator("database_url")
+    @classmethod
+    def check_database_url(cls, value: SecretStr) -> SecretStr:
+        try:
+            url = make_url(value.get_secret_value())
+        except (ArgumentError, ValueError):
+            raise ValueError("Invalid DATABASE_URL") from None
+        if url.drivername != "postgresql+asyncpg" or not url.database:
+            raise ValueError(
+                "DATABASE_URL must select a PostgreSQL database via asyncpg"
+            )
+        return value
+
+
+class AuthSettings(BaseSettings):
+    model_config = DatabaseSettings.model_config
+
+    jwt_secret_hex: SecretStr
+    jwt_issuer: Annotated[str, Field(min_length=1)] = "finresearch"
+    jwt_audience: Annotated[str, Field(min_length=1)] = "finresearch-api"
+    app_env: Literal["local", "production"] = "production"
+    auth_allowed_origins: Annotated[list[str], Field(min_length=1)]
+
+    @field_validator("jwt_secret_hex")
+    @classmethod
+    def check_key(cls, value: SecretStr) -> SecretStr:
+        try:
+            if len(bytes.fromhex(value.get_secret_value())) >= 32:
+                return value
+        except ValueError:
+            pass
+        raise ValueError("JWT_SECRET_HEX must encode at least 32 bytes")
+
+    @field_validator("auth_allowed_origins")
+    @classmethod
+    def check_origins(cls, origins: list[str]) -> list[str]:
+        for origin in origins:
+            parts = urlsplit(origin)
+            if (
+                parts.scheme not in {"http", "https"}
+                or not parts.hostname
+                or parts.username is not None
+                or origin != f"{parts.scheme}://{parts.netloc}"
+            ):
+                raise ValueError("Origins must be exact HTTP(S) origins")
+        return origins
+
+    @property
+    def signing_key(self) -> bytes:
+        return bytes.fromhex(self.jwt_secret_hex.get_secret_value())

@@ -4,7 +4,14 @@ version = "0.1.0"
 description = "FinResearch API"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic>=1.14,<2",
+    "argon2-cffi>=23,<26",
+    "asyncpg>=0.30,<1",
+    "email-validator>=2,<3",
     "fastapi>=0.115,<1.0",
+    "pydantic-settings>=2,<3",
+    "pyjwt>=2.10,<3",
+    "sqlalchemy[asyncio]>=2,<3",
     "uvicorn>=0.34,<1.0",
 ]
 
@@ -18,6 +25,8 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+addopts = "-m 'not postgres'"
+markers = ["postgres: requires a dedicated PostgreSQL test database"]
 
 [tool.ruff]
 target-version = "py312"
