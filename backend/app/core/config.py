@@ -67,3 +67,36 @@ class AuthSettings(BaseSettings):
     @property
     def signing_key(self) -> bytes:
         return bytes.fromhex(self.jwt_secret_hex.get_secret_value())
+
+
+class StorageSettings(BaseSettings):
+    model_config = DatabaseSettings.model_config
+
+    storage_endpoint_url: str
+    storage_region: Annotated[str, Field(min_length=1)] = "us-east-1"
+    storage_bucket: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")]
+    storage_access_key_id: SecretStr
+    storage_secret_access_key: SecretStr
+
+    @field_validator("storage_endpoint_url")
+    @classmethod
+    def check_endpoint(cls, value: str) -> str:
+        endpoint = urlsplit(value)
+        if (
+            endpoint.scheme not in {"http", "https"}
+            or not endpoint.hostname
+            or endpoint.username is not None
+            or endpoint.path not in {"", "/"}
+            or endpoint.query
+            or endpoint.fragment
+        ):
+            raise ValueError("Storage endpoint must be an HTTP(S) origin")
+        _ = endpoint.port
+        return value
+
+    @field_validator("storage_access_key_id", "storage_secret_access_key")
+    @classmethod
+    def check_credential(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().strip():
+            raise ValueError("Storage credential must be set")
+        return value

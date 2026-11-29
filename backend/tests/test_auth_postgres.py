@@ -1,16 +1,12 @@
 import asyncio
-import os
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
 import jwt
 import pytest
-from alembic.config import Config
 from sqlalchemy import select, text
-from sqlalchemy.engine import make_url
 
-from alembic import command
 from app.core import security
 from app.core.config import AuthSettings
 from app.db.models import RefreshSession, User
@@ -21,34 +17,6 @@ COOKIE = "finresearch_refresh"
 BASE = "/api/v1/auth"
 PASSWORD = "a suitable test password"
 pytestmark = pytest.mark.postgres
-
-
-@pytest.fixture(scope="module")
-def database_url() -> str:
-    value = os.getenv("TEST_DATABASE_URL")
-    if not value:
-        pytest.fail("Set TEST_DATABASE_URL to a dedicated PostgreSQL test database")
-    url = make_url(value)
-    if url.drivername != "postgresql+asyncpg" or not (url.database or "").endswith(
-        "_test"
-    ):
-        pytest.fail("TEST_DATABASE_URL must use asyncpg and a database ending in _test")
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("DATABASE_URL", value)
-        config = Config("alembic.ini")
-        command.upgrade(config, "head")
-        command.downgrade(config, "base")
-        command.upgrade(config, "head")
-        command.check(config)
-        yield value
-
-
-@pytest.fixture
-def auth_env(monkeypatch: pytest.MonkeyPatch, database_url: str) -> None:
-    monkeypatch.setenv("DATABASE_URL", database_url)
-    monkeypatch.setenv("JWT_SECRET_HEX", "12" * 32)
-    monkeypatch.setenv("AUTH_ALLOWED_ORIGINS", '["http://127.0.0.1:8000"]')
-    monkeypatch.setenv("APP_ENV", "local")
 
 
 def test_registration_and_login(auth_env: None) -> None:

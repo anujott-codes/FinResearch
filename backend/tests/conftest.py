@@ -1,0 +1,58 @@
+import os
+
+import pytest
+from alembic.config import Config
+from sqlalchemy.engine import make_url
+
+from alembic import command
+
+
+@pytest.fixture(scope="session")
+def database_url() -> str:
+    value = os.getenv("TEST_DATABASE_URL")
+    if not value:
+        pytest.fail("Set TEST_DATABASE_URL to a dedicated PostgreSQL test database")
+    url = make_url(value)
+    if url.drivername != "postgresql+asyncpg" or not (url.database or "").endswith(
+        "_test"
+    ):
+        pytest.fail("TEST_DATABASE_URL must use asyncpg and a database ending in _test")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("DATABASE_URL", value)
+        config = Config("alembic.ini")
+        command.upgrade(config, "head")
+        command.downgrade(config, "base")
+        command.upgrade(config, "head")
+        command.check(config)
+        yield value
+
+
+@pytest.fixture
+def auth_env(monkeypatch: pytest.MonkeyPatch, database_url: str) -> None:
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("JWT_SECRET_HEX", "12" * 32)
+    monkeypatch.setenv("AUTH_ALLOWED_ORIGINS", '["http://127.0.0.1:8000"]')
+    monkeypatch.setenv("APP_ENV", "local")
+
+
+@pytest.fixture
+def pdf_bytes() -> bytes:
+    parts = [b"%PDF-1.4\n"]
+    offsets = [0]
+    for number, content in enumerate(
+        (
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+        ),
+        start=1,
+    ):
+        offsets.append(sum(map(len, parts)))
+        parts.append(f"{number} 0 obj\n".encode() + content + b"\nendobj\n")
+    xref = sum(map(len, parts))
+    parts.append(b"xref\n0 4\n0000000000 65535 f \n")
+    parts.extend(f"{offset:010d} 00000 n \n".encode() for offset in offsets[1:])
+    parts.append(
+        f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    )
+    return b"".join(parts)

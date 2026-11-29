@@ -7,10 +7,12 @@ dependencies = [
     "alembic>=1.14,<2",
     "argon2-cffi>=23,<26",
     "asyncpg>=0.30,<1",
+    "boto3>=1.40,<2",
     "email-validator>=2,<3",
     "fastapi>=0.115,<1.0",
     "pydantic-settings>=2,<3",
     "pyjwt>=2.10,<3",
+    "python-multipart>=0.0.34,<0.1",
     "sqlalchemy[asyncio]>=2,<3",
     "uvicorn>=0.34,<1.0",
 ]
@@ -26,7 +28,10 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-m 'not postgres'"
-markers = ["postgres: requires a dedicated PostgreSQL test database"]
+markers = [
+    "postgres: requires a dedicated PostgreSQL test database",
+    "minio: requires a dedicated private MinIO test bucket",
+]
 
 [tool.ruff]
 target-version = "py312"

@@ -6,12 +6,19 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from app.api.auth import router as auth_router
+from app.api.documents import router as documents_router
 from app.api.health import router as health_router
+from app.api.workspaces import router as workspaces_router
 from app.db.session import lifespan
+from app.services.documents import InvalidUpload
+from app.services.storage import StorageUnavailable
+from app.services.workspaces import WorkspaceNotFound
 
 app = FastAPI(title="FinResearch API", lifespan=lifespan)
 app.include_router(health_router)
 app.include_router(auth_router)
+app.include_router(workspaces_router)
+app.include_router(documents_router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -31,3 +38,20 @@ async def validation_error(
 @app.exception_handler(OSError)
 async def database_unavailable(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=503, content={"detail": "Database unavailable"})
+
+
+@app.exception_handler(WorkspaceNotFound)
+async def workspace_not_found(request: Request, exc: WorkspaceNotFound) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"detail": "Workspace not found"})
+
+
+@app.exception_handler(StorageUnavailable)
+async def storage_unavailable(
+    request: Request, exc: StorageUnavailable
+) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": "Storage unavailable"})
+
+
+@app.exception_handler(InvalidUpload)
+async def invalid_upload(request: Request, exc: InvalidUpload) -> JSONResponse:
+    return JSONResponse(status_code=exc.status, content={"detail": exc.reason})

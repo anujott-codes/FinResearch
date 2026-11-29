@@ -14,5 +14,30 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  minio:
+    profiles: ["storage"]
+    build:
+      context: ./infra/minio
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        if [ -z "$${MINIO_ROOT_USER}" ] || [ -z "$${MINIO_ROOT_PASSWORD}" ]; then
+          echo 'Set MINIO_ROOT_USER and MINIO_ROOT_PASSWORD before starting MinIO' >&2
+          exit 1
+        fi
+        exec minio server /data --address :9000
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/minio/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 volumes:
+  minio_data:
   postgres_data:
