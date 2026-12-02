@@ -8,8 +8,12 @@ dependencies = [
     "argon2-cffi>=23,<26",
     "asyncpg>=0.30,<1",
     "boto3>=1.40,<2",
+    "celery[redis]>=5.7,<5.8",
     "email-validator>=2,<3",
     "fastapi>=0.115,<1.0",
+    "httpx>=0.28,<1.0",
+    "lxml>=6,<7",
+    "pdfplumber>=0.11,<0.12",
     "pydantic-settings>=2,<3",
     "pyjwt>=2.10,<3",
     "python-multipart>=0.0.34,<0.1",
@@ -19,7 +23,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28,<1.0",
     "pytest>=8,<9",
     "ruff>=0.11,<1.0",
 ]
@@ -31,6 +34,7 @@ addopts = "-m 'not postgres'"
 markers = [
     "postgres: requires a dedicated PostgreSQL test database",
     "minio: requires a dedicated private MinIO test bucket",
+    "ingestion: requires the complete disposable ingestion service stack",
 ]
 
 [tool.ruff]

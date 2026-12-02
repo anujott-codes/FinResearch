@@ -112,7 +112,7 @@ Developer machine: MacBook Air M2, 8 GB RAM. Start only required containers for 
 3. API persists job records and enqueues Celery tasks using Redis, then returns HTTP 202 and job identifiers. UI polls job status initially.
 4. Worker resolves ticker to CIK, fetches filing metadata, selects annual filings and downloads original filing HTML from SEC archives. Store original files in MinIO/S3 with source URL, accession number, filing date and hash.
 5. In parallel where appropriate, fetch structured XBRL company facts. Normalize supported metrics and persist financial facts in PostgreSQL with provenance.
-6. Parse filing HTML or uploaded PDFs, retaining section headings, table context and source locations. Chunk by section, preserve canonical chunks in PostgreSQL, embed in batches, and upsert deterministic IDs into ChromaDB. Build/invalidate BM25 index.
+6. Parse filing HTML or explicitly selected uploaded PDFs, retaining section headings, table context and source locations. Preserve canonical chunks in PostgreSQL, embed their text with Gemini Embedding 2 (768 dimensions), and upsert deterministic IDs into ChromaDB. Hosted private PDF embeddings require an explicit operator opt-in. BM25 follows in M4.
 7. Mark each document indexed only when its required storage/index operations are complete. Update workspace readiness and corpus index version. Failed/partial documents must be visible, not silently ignored.
 
 ### SEC data sources
@@ -332,7 +332,7 @@ Workspace CRUD and ownership; company/year selection; storage adapter and MinIO;
 
 ### M3 — Data ingestion and financial facts
 
-Implement SEC client using fixtures first, financial normalization and provenance; add Redis/Celery; persist job state; parse filing HTML/PDF, chunk and embed; Chroma HTTP server indexing with deterministic IDs. Exit gate: two companies' selected filings and facts ingested reproducibly; failures and duplicates handled. Dense indexing belongs here; retrieval API follows M4.
+Build the SEC client using fixtures first, normalize financial facts with provenance, and persist ingestion jobs for Redis/Celery delivery. Parse filing HTML and selected PDFs, then index deterministic chunks in Chroma over HTTP. See [the M3 ingestion lifecycle ADR](docs/adr/0002-ingestion-lifecycle.md) for scope edits, recovery, projection eligibility, and hosted private-PDF opt-in. Exit gate: the selected filings and facts for both companies ingest reproducibly and the pipeline handles failures and duplicates. The retrieval API follows in M4.
 
 ### M4 — Advanced retrieval
 
@@ -353,11 +353,11 @@ Next.js auth/workspace/document/research UI, charts and citations, saved reports
 ## 13. Explicit non-goals and open decisions
 
 - No stock prediction, trading, personalized investment advice, live market feeds, model training, arbitrary agent code execution, Kubernetes or unnecessary microservices.
-- Exact LLM/embedding provider, parser, reranker, dependency versions and cloud instance sizing remain open until measured or verified.
+- M3 uses Gemini Embedding 2, lxml for SEC HTML, and pdfplumber for PDF text and basic tables. The research LLM, reranker, and cloud instance sizing remain open.
 - Full collaborative RBAC, shared public document vector corpus, advanced OCR/chart interpretation, report export and progress replay are enhancements; prioritize the core workflow first.
 - Initial collection-per-workspace design duplicates public embeddings; optimize only after measuring cost and isolation requirements.
 - This guide is a design baseline, not a guarantee of scalability or correctness. Validate SEC facts, parser behavior, dependency compatibility and deployment resource use during implementation.
 
-## 14. Immediate next task
+## 14. Current work
 
-Begin only with M1 steps 1–2: repository initialization and minimal FastAPI application. Inspect existing files first. Explain the commands and minimal structure, implement only if asked, and verify the health endpoint and smoke test. Do not add PostgreSQL, auth, Redis, ChromaDB, LangGraph or frontend until the appropriate subsequent step is requested.
+M1 and M2 are complete. The M3 ingestion specification is in `specs/m3_data_ingestion_financial_facts.md`, with setup and recovery instructions in `backend/README.md`. Work on later milestones starts when explicitly requested.

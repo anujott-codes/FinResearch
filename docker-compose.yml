@@ -14,6 +14,39 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  redis:
+    profiles: ["ingestion"]
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  chroma:
+    profiles: ["ingestion"]
+    image: chromadb/chroma:1.5.9
+    ports:
+      - "127.0.0.1:${CHROMA_PORT:-8001}:8000"
+    volumes:
+      - chroma_data:/data
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8000;
+          printf 'GET /api/v2/heartbeat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3;
+          IFS= read -r status <&3;
+          [[ "$$status" == "HTTP/1.1 200 "* ]]
+      interval: 5s
+      timeout: 3s
+      retries: 10
   minio:
     profiles: ["storage"]
     build:
@@ -39,5 +72,7 @@ services:
       timeout: 3s
       retries: 10
 volumes:
+  chroma_data:
   minio_data:
   postgres_data:
+  redis_data:

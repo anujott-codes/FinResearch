@@ -5,14 +5,20 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
-from app.db.models import Company, Document, Workspace, WorkspaceCompany
+from app.ai.indexing import delete_workspace_index
+from app.db.models import Company, Document, IngestionJob, Workspace, WorkspaceCompany
 from app.schemas.workspaces import WorkspaceCreate, WorkspacePatch, WorkspaceResponse
+from app.services.ingestion_jobs import ACTIVE, eligible_documents, refresh_workspace
 from app.services.storage import StorageFactory
 
 MAX_POSTGRES_OFFSET = 2**63 - 1
 
 
 class WorkspaceNotFound(Exception):
+    pass
+
+
+class WorkspaceIngestionActive(Exception):
     pass
 
 
@@ -141,9 +147,27 @@ async def patch_workspace(
         )
     ).one()[1:]
     if data.companies is not None or data.fiscal_years is not None:
-        tickers = data.companies if data.companies is not None else tickers
-        years = data.fiscal_years if data.fiscal_years is not None else years
-        await replace_scope(session, workspace_id, tickers, years)
+        requested_tickers = data.companies if data.companies is not None else tickers
+        requested_years = data.fiscal_years if data.fiscal_years is not None else years
+        if set(requested_tickers) != set(tickers) or set(requested_years) != set(years):
+            busy = await session.scalar(
+                select(IngestionJob.id)
+                .where(
+                    IngestionJob.workspace_id == workspace_id,
+                    IngestionJob.status.in_(ACTIVE),
+                )
+                .limit(1)
+            )
+            if busy is not None:
+                raise WorkspaceIngestionActive
+            before = await eligible_documents(session, workspace_id)
+            await replace_scope(
+                session, workspace_id, requested_tickers, requested_years
+            )
+            if before != await eligible_documents(session, workspace_id):
+                workspace.index_version += 1
+            await refresh_workspace(session, workspace)
+            tickers, years = requested_tickers, requested_years
     if data.name is not None:
         workspace.name = data.name
     workspace.updated_at = datetime.now(UTC)
@@ -167,6 +191,8 @@ async def delete_workspace(
     workspace = await lock_workspace(
         session, owner_id, workspace_id, include_deleting=True
     )
+    if workspace.vector_config is not None:
+        await delete_workspace_index(workspace_id)
     keys = (
         await session.scalars(
             select(Document.storage_key)

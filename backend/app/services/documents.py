@@ -6,13 +6,19 @@ from datetime import UTC, datetime
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, true
+from sqlalchemy import and_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from starlette.datastructures import UploadFile
 
 from app.db.models import Document, Workspace
-from app.schemas.documents import DocumentResponse
+from app.schemas.documents import (
+    DocumentItem,
+    DocumentResponse,
+    FilingDocumentItem,
+    UploadedDocumentItem,
+)
+from app.services.ingestion_jobs import selected_pair
 from app.services.storage import StorageFactory
 from app.services.workspaces import (
     MAX_POSTGRES_OFFSET,
@@ -121,7 +127,7 @@ async def store_pdf(
 
 async def list_documents(
     session: AsyncSession, owner_id: UUID, workspace_id: UUID, limit: int, offset: int
-) -> list[DocumentResponse]:
+) -> list[DocumentItem]:
     if offset > MAX_POSTGRES_OFFSET:
         await require_active_workspace(session, owner_id, workspace_id)
         return []
@@ -130,8 +136,19 @@ async def list_documents(
         select(Document)
         .where(
             Document.workspace_id == Workspace.id,
-            Document.status == "uploaded",
-            Document.document_type == "uploaded_pdf",
+            or_(
+                and_(
+                    Document.status == "uploaded",
+                    Document.document_type == "uploaded_pdf",
+                ),
+                and_(
+                    Document.status == "stored",
+                    Document.document_type == "sec_10k",
+                    selected_pair(
+                        Document.workspace_id, Document.company_id, Document.fiscal_year
+                    ),
+                ),
+            ),
         )
         .order_by(Document.created_at.desc(), Document.id.desc())
         .limit(limit)
@@ -149,4 +166,12 @@ async def list_documents(
     rows = (await session.scalars(query)).all()
     if not rows:
         raise WorkspaceNotFound
-    return [DocumentResponse.model_validate(row) for row in rows if row is not None]
+    return [
+        (
+            UploadedDocumentItem
+            if row.document_type == "uploaded_pdf"
+            else FilingDocumentItem
+        ).model_validate(row)
+        for row in rows
+        if row is not None
+    ]

@@ -119,7 +119,7 @@ docker compose exec -T minio finresearch-minio-bootstrap \
 ```
 
 The bootstrap creates or reuses the private, unversioned bucket and grants the
-app identity only put/delete access under its workspace prefix. Reuse the same
+app identity object read, put, and delete access under its workspace prefix. Reuse the same
 parameters when repeating setup. Use a distinct identity for each bucket.
 The service and volume persist across restarts. From `backend/` run
 `uv sync --locked` and `uv run --locked alembic upgrade head` before starting
@@ -197,3 +197,195 @@ backup if the data must be retained.
 A database downgrade removes M2 metadata independently of MinIO. Before
 downgrading a database with documents, back up both stores or explicitly
 dispose of the corresponding local test bucket.
+
+## Start M3 ingestion
+
+Start the optional services from the repository root.
+
+```sh
+docker compose --profile ingestion config --quiet
+docker compose up -d --wait postgres minio redis chroma
+uv --directory backend sync --locked
+uv --directory backend run --locked alembic upgrade head
+```
+
+On Apple Silicon, Docker Desktop can run all four M3 services natively.
+After startup, check the architecture of the images the containers are
+actually using. This includes the locally built MinIO image.
+
+```sh
+for service in postgres minio redis chroma; do
+  container=$(docker compose --profile storage --profile ingestion ps -q "$service")
+  image_id=$(docker inspect --format '{{.Image}}' "$container")
+  printf '%s ' "$service"
+  docker image inspect --format '{{.Architecture}}' "$image_id"
+done
+```
+
+Each service should report `arm64`.
+
+Run the MinIO bootstrap again for the existing bucket and application identity
+after rebuilding the image. M3 adds bounded `GetObject` access to the existing
+private workspace object prefix. Use volume-backed local services and keep the
+broker and Chroma ports on loopback. Redis databases 0 and 1 are the default
+broker and public SEC cache databases. Deploy with separately provisioned
+broker and cache services if either needs its own capacity or eviction policy.
+
+To opt in, set `INGESTION_ENABLED=true` in the root `.env`. Set
+`SEC_USER_AGENT` to your application name and a monitored email address and
+`GEMINI_API_KEY` to a credential for the Gemini Developer API. If you change
+ports, update the corresponding URLs. The worker uses Gemini
+`gemini-embedding-2` with 768 dimensions. It sends extracted text chunks for
+embedding. The originals remain in the private bucket. Consult current
+[SEC access guidance](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)
+before live ingestion.
+
+For private PDF indexing, set `ALLOW_HOSTED_PRIVATE_PDFS=true` only when the
+Gemini key belongs to a project with active Cloud Billing and you have
+permission to send the selected document text to Google. This setting is an
+operator attestation. Google describes limits on its data use for Paid Services,
+including limited abuse-monitoring and legal-disclosure logging. Review the
+[Gemini API terms](https://aistudio.google.com/docs/terms) and
+[pricing](https://ai.google.dev/gemini-api/docs/pricing) for your project.
+The default disallows hosted private-PDF ingestion. Routine tests use fixtures
+and send neither queries nor PDF text to the provider.
+
+Run the API as above and start the ingestion worker in a dedicated terminal
+from the root.
+
+```sh
+uv --directory backend run --locked celery -A app.workers.celery_app worker --concurrency=1
+```
+
+### Ingestion limits
+
+| Stage | Limits |
+|---|---|
+| SEC fetch | 32 MiB per JSON response, 16 MiB per HTML response, a 30-second deadline including limiter wait, and at most two requests per second across SEC hosts. Responses must use identity encoding. |
+| PDFs | 10 MiB per upload, 200 pages per document, and at most 60,000 parsed characters and 3,000 layout edges per page. |
+| Extraction | 1 MiB of UTF-8 text and table headers combined per document. |
+| Chunking | 1,500 characters per chunk and at most 1,000 chunks per document. Long text uses 150 characters of overlap. Repeated table headers and units must be under 750 characters combined. |
+| Embeddings | 32 chunks per request. |
+| Job execution | Three attempts per generation, a 600-second worker hard limit, and a 660-second claim lease. |
+
+## Start and inspect an ingestion
+
+Use the workspace URL and bearer token from the upload example. Start the entire
+selected SEC scope with an empty body, or explicitly supply uploaded document
+IDs. Example PDF-only request follows.
+
+```sh
+curl -fsS -X POST "$workspace_url/ingest" -H "Authorization: Bearer $token"
+curl -fsS -X POST "$workspace_url/ingest" \
+  -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  -d "{\"include_sec\":false,\"document_ids\":[\"$pdf_id\"]}"
+curl -fsS "$api/jobs/$job_id" -H "Authorization: Bearer $token"
+curl -fsS "$workspace_url/documents" -H "Authorization: Bearer $token"
+```
+
+Set `pdf_id` from a successful PDF upload and `job_id` from the response.
+Both original storage and document ingestion status are visible in document
+listing. Use job status for errors that precede original storage. Retry failed
+targets with the same POST after resolving the error. An indexed filing can
+have a failed job with `missing_metrics` when SEC Company Facts lacks coverage.
+Repeated successful requests return the existing job. Changing the workspace
+scope while jobs are active returns 409.
+
+## Recover M3 operations
+
+After Redis or the worker returns, run the reconciler from the repository root.
+It republishes committed queued work and handles processing attempts once their
+leases expire. Run it again after any outstanding `next_attempt_at` or lease
+has elapsed. Each invocation examines at most 100 jobs.
+
+```sh
+uv --directory backend run --locked python -m app.workers.reconcile
+```
+
+If Chroma lost its data or the embedding configuration must change, pause
+ingestion starts for that workspace and finish or reconcile active jobs. Reset
+the projection as an operator.
+
+```sh
+uv --directory backend run --locked python -m app.workers.reconcile --reset-index "$workspace_id"
+```
+
+The reset invalidates the workspace's published index before removing Chroma
+data. Repeat it if cleanup reports an error. Resume the normal start endpoint
+for the selected filings and authorized PDFs. A same-configuration rebuild
+reuses canonical chunks and IDs. A changed configuration rereads the originals.
+
+For the upgrade to `lxml-html-3`, use the reset for each workspace whose
+existing SEC projection was built with an earlier HTML parser version. Finish
+or reconcile active jobs before switching worker versions. Before resetting, record any
+indexed PDF IDs from document listing. The reset removes the entire workspace
+collection, including PDF vectors. Submit ingestion for the selected filings
+and include the PDF IDs you want to restore if hosted private PDF embedding is
+enabled. Poll the new runs to completion before relying on the rebuilt index.
+
+Workspace deletion hides the workspace while it removes Chroma and its stored
+and reserved object keys. Retry DELETE if an external service is unavailable.
+If a remote mutation may have completed after a crash or timeout, pause writes,
+allow in-flight remote requests to settle, and inventory the bucket and the
+`workspace-<uuid>` collection against PostgreSQL. Preserve originals linked
+to `uploaded` PDF and `stored` SEC rows. Keep reserved SEC keys for retry
+unless deliberately abandoning the corresponding job and document. Verify a
+hidden workspace's keys and collection are absent before treating cleanup as
+finished. Use the same inventory before downgrading to M2, keeping all PDFs
+and backing up public facts and original filings when needed.
+
+## Verify M3
+
+Use the PostgreSQL and MinIO test prerequisites above and add
+`TEST_INGESTION_BROKER_URL`, `TEST_INGESTION_CACHE_URL`, and `TEST_CHROMA_URL`
+for disposable Redis database namespaces and a dedicated local Chroma
+instance. The integration tests start a real prefork worker and inject the SEC
+fixture HTTP transport and a deterministic embedder.
+
+```sh
+uv --directory backend run --locked pytest
+uv --directory backend run --locked pytest -m 'postgres and not minio and not ingestion'
+uv --directory backend run --locked pytest -m 'postgres and minio and not ingestion'
+uv --directory backend run --locked pytest -m 'postgres and ingestion'
+uv --directory backend run --locked ruff check .
+uv --directory backend run --locked ruff format --check .
+```
+
+For an opt-in real Gemini smoke test, configure the Gemini key and send two
+synthetic text chunks. Verify the count and dimensions, then verify that the
+vectors can be written to an isolated Chroma collection.
+
+```sh
+uv --directory backend run --locked python - <<'PY'
+import asyncio
+from uuid import uuid4
+
+import httpx
+
+from app.ai.embeddings import GeminiEmbedder, check_vectors
+from app.ai.indexing import ChromaIndex
+from app.core.config import IngestionSettings
+
+
+async def main():
+    settings = IngestionSettings()
+    key = settings.gemini_api_key.get_secret_value()
+    if not key:
+        raise SystemExit("Configure GEMINI_API_KEY before the live smoke test")
+    async with httpx.AsyncClient(timeout=10, trust_env=False) as http:
+        embedder = GeminiEmbedder(http, key)
+        vectors = await embedder.embed(["Public test paragraph one", "Public test paragraph two"], None)
+        check_vectors(vectors, 2, 768)
+        workspace_id = uuid4()
+        index = ChromaIndex(http, settings.chroma_url)
+        try:
+            collection = await index.ensure_collection(workspace_id, embedder.identity, 768, None)
+            await index.upsert(collection, ["one", "two"], vectors, [{"test": True}, {"test": True}])
+        finally:
+            await index.delete(workspace_id)
+        print("Gemini returned two 768-dimensional vectors and Chroma accepted both.")
+
+
+asyncio.run(main())
+PY
+```

@@ -79,7 +79,7 @@ def test_private_pdf_and_workspace_cleanup(auth_env, monkeypatch, pdf_bytes) -> 
                     )
                     assert denied.status_code == 403
                 assert (await client.get(f"{url}/documents", headers=owner)).json() == {
-                    "items": [info]
+                    "items": [{**info, "ingestion_status": "not_requested"}]
                 }
                 assert (
                     await client.get(f"{url}/documents", headers=foreign)

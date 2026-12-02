@@ -100,3 +100,47 @@ class StorageSettings(BaseSettings):
         if not value.get_secret_value().strip():
             raise ValueError("Storage credential must be set")
         return value
+
+
+class ChromaSettings(BaseSettings):
+    model_config = DatabaseSettings.model_config
+
+    chroma_url: str = "http://127.0.0.1:8001"
+
+    @field_validator("chroma_url")
+    @classmethod
+    def check_chroma_url(cls, value: str) -> str:
+        return StorageSettings.check_endpoint(value).rstrip("/")
+
+
+class IngestionSettings(ChromaSettings):
+    ingestion_enabled: bool = False
+    ingestion_broker_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
+    ingestion_cache_url: SecretStr = SecretStr("redis://127.0.0.1:6379/1")
+    sec_user_agent: str = ""
+    gemini_api_key: SecretStr = SecretStr("")
+    allow_hosted_private_pdfs: bool = False
+
+    @field_validator("ingestion_broker_url", "ingestion_cache_url")
+    @classmethod
+    def check_redis_url(cls, value: SecretStr) -> SecretStr:
+        url = urlsplit(value.get_secret_value())
+        if url.scheme not in {"redis", "rediss"} or not url.hostname:
+            raise ValueError("Expected a Redis URL")
+        if url.path and not url.path[1:].isdigit():
+            raise ValueError("Invalid Redis database")
+        return value
+
+    @field_validator("sec_user_agent")
+    @classmethod
+    def check_sec_user_agent(cls, value: str) -> str:
+        if value and (
+            "@" not in value
+            or " " not in value
+            or not value.isascii()
+            or not value.isprintable()
+        ):
+            raise ValueError(
+                "SEC_USER_AGENT must identify the application and an email contact"
+            )
+        return value

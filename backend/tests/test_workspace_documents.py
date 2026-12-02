@@ -192,7 +192,9 @@ def test_workspace_ownership_and_upload(auth_env, storage, pdf_bytes) -> None:
             assert patch.json()["updated_at"] > patch.json()["created_at"]
             assert (await client.get(url, headers=owner)).json() == patch.json()
             docs = await client.get(f"{url}/documents?limit=1&offset=1", headers=owner)
-            assert docs.json() == {"items": [metadata]}
+            assert docs.json() == {
+                "items": [{**metadata, "ingestion_status": "not_requested"}]
+            }
 
             async with app.state.session_factory() as db:
                 workspace_id = UUID(metadata["workspace_id"])

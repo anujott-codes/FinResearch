@@ -1,0 +1,122 @@
+[
+  {
+    "ticker": "AAPL",
+    "cik": "0000320193",
+    "year": 2022,
+    "period_start": "2021-09-26",
+    "period_end": "2022-09-24",
+    "filed": "2022-10-28",
+    "accession": "0000320193-22-000108",
+    "fixture": "aapl-2022.html",
+    "fixture_sha256": "740f6b5741168aa1c7eac8f233d252ed5261d5209b3897e801a6cdc00bdf03b7",
+    "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019322000108/aapl-20220924.htm",
+    "values_usd": {
+      "revenue": 394328000000,
+      "net_income": 99803000000,
+      "operating_income": 119437000000,
+      "total_assets": 352755000000,
+      "total_liabilities": 302083000000
+    },
+    "preferred_accessions": {
+      "revenue": "0000320193-24-000123"
+    }
+  },
+  {
+    "ticker": "AAPL",
+    "cik": "0000320193",
+    "year": 2023,
+    "period_start": "2022-09-25",
+    "period_end": "2023-09-30",
+    "filed": "2023-11-03",
+    "accession": "0000320193-23-000106",
+    "fixture": "aapl-2023.html",
+    "fixture_sha256": "67c35bdfb484ac99c44ba3747369f8700798306117052087e571e0c496f31757",
+    "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019323000106/aapl-20230930.htm",
+    "values_usd": {
+      "revenue": 383285000000,
+      "net_income": 96995000000,
+      "operating_income": 114301000000,
+      "total_assets": 352583000000,
+      "total_liabilities": 290437000000
+    }
+  },
+  {
+    "ticker": "AAPL",
+    "cik": "0000320193",
+    "year": 2024,
+    "period_start": "2023-10-01",
+    "period_end": "2024-09-28",
+    "filed": "2024-11-01",
+    "accession": "0000320193-24-000123",
+    "fixture": "aapl-2024.html",
+    "fixture_sha256": "8bf977d9c1eaa47a83c806d64bacc342a4ba6c90d82f6cc4887222a25c065f1f",
+    "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+    "values_usd": {
+      "revenue": 391035000000,
+      "net_income": 93736000000,
+      "operating_income": 123216000000,
+      "total_assets": 364980000000,
+      "total_liabilities": 308030000000
+    }
+  },
+  {
+    "ticker": "MSFT",
+    "cik": "0000789019",
+    "year": 2022,
+    "period_start": "2021-07-01",
+    "period_end": "2022-06-30",
+    "filed": "2022-07-28",
+    "accession": "0001564590-22-026876",
+    "fixture": "msft-2022.html",
+    "fixture_sha256": "ea8adc67640aa42eee5c51f561a8a7abc9e4bddb8cbf1f6a1eb87f22c774752f",
+    "url": "https://www.sec.gov/Archives/edgar/data/789019/000156459022026876/msft-10k_20220630.htm",
+    "values_usd": {
+      "revenue": 198270000000,
+      "net_income": 72738000000,
+      "operating_income": 83383000000,
+      "total_assets": 364840000000,
+      "total_liabilities": 198298000000
+    }
+  },
+  {
+    "ticker": "MSFT",
+    "cik": "0000789019",
+    "year": 2023,
+    "period_start": "2022-07-01",
+    "period_end": "2023-06-30",
+    "filed": "2023-07-27",
+    "accession": "0000950170-23-035122",
+    "fixture": "msft-2023.html",
+    "fixture_sha256": "5af9dfe22574104075a5e637a20a58b5d89b558381a3959241683ab7dd342399",
+    "url": "https://www.sec.gov/Archives/edgar/data/789019/000095017023035122/msft-20230630.htm",
+    "values_usd": {
+      "revenue": 211915000000,
+      "net_income": 72361000000,
+      "operating_income": 88523000000,
+      "total_assets": 411976000000,
+      "total_liabilities": 205753000000
+    },
+    "preferred_accessions": {
+      "total_liabilities": "0000950170-24-087843"
+    }
+  },
+  {
+    "ticker": "MSFT",
+    "cik": "0000789019",
+    "year": 2024,
+    "period_start": "2023-07-01",
+    "period_end": "2024-06-30",
+    "filed": "2024-07-30",
+    "accession": "0000950170-24-087843",
+    "fixture": "msft-2024.html",
+    "fixture_sha256": "77630cac124ad79156c9814a9f79aabda3a348c3bc85a7a39d8fa59fc59f63ed",
+    "url": "https://www.sec.gov/Archives/edgar/data/789019/000095017024087843/msft-20240630.htm",
+    "values_usd": {
+      "revenue": 245122000000,
+      "net_income": 88136000000,
+      "operating_income": 109433000000,
+      "total_assets": 512163000000,
+      "total_liabilities": 243686000000
+    }
+  }
+]

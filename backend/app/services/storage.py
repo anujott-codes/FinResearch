@@ -15,11 +15,16 @@ class StorageUnavailable(Exception):
     pass
 
 
+class StoredObjectInvalid(Exception):
+    pass
+
+
 class ObjectStorage(Protocol):
     async def put(
         self, key: str, stream: BinaryIO, size: int, content_type: str
     ) -> None: ...
     async def delete(self, key: str) -> None: ...
+    async def get(self, key: str, maximum: int) -> bytes: ...
 
 
 StorageFactory = Callable[[], AbstractAsyncContextManager[ObjectStorage]]
@@ -84,6 +89,29 @@ class S3Storage:
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") != "NoSuchKey":
                 raise StorageUnavailable from exc
+        except (BotoCoreError, OSError) as exc:
+            raise StorageUnavailable from exc
+
+    async def get(self, key: str, maximum: int) -> bytes:
+        def read() -> bytes:
+            response = self.client.get_object(Bucket=self.bucket, Key=key)
+            body = response["Body"]
+            try:
+                if response["ContentLength"] > maximum:
+                    raise StoredObjectInvalid
+                data = body.read(maximum + 1)
+                if len(data) > maximum or len(data) != response["ContentLength"]:
+                    raise StoredObjectInvalid
+                return data
+            finally:
+                body.close()
+
+        try:
+            return await storage_call(read)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"NoSuchKey", "404"}:
+                raise StoredObjectInvalid from exc
+            raise StorageUnavailable from exc
         except (BotoCoreError, OSError) as exc:
             raise StorageUnavailable from exc
 

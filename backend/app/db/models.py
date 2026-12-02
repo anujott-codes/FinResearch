@@ -1,15 +1,21 @@
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
+    Numeric,
     String,
+    Text,
     UniqueConstraint,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -68,6 +74,10 @@ class Workspace(Base):
     __tablename__ = "workspaces"
     __table_args__ = (
         CheckConstraint("index_version >= 0", name="ck_workspaces_index_version"),
+        CheckConstraint(
+            "status IN ('pending','processing','ready','partial','failed')",
+            name="ck_workspaces_status",
+        ),
         Index("ix_workspaces_owner_created_id", "owner_id", "created_at", "id"),
     )
 
@@ -76,6 +86,8 @@ class Workspace(Base):
     name: Mapped[str] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(String(24), server_default="pending")
     index_version: Mapped[int] = mapped_column(server_default="0")
+    vector_config: Mapped[str | None] = mapped_column(String(120))
+    vector_collection_id: Mapped[UUID | None]
     deletion_started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
@@ -109,6 +121,29 @@ class Document(Base):
     __tablename__ = "documents"
     __table_args__ = (
         UniqueConstraint("storage_key", name="uq_documents_storage_key"),
+        UniqueConstraint("workspace_id", "id", name="uq_documents_workspace_id"),
+        CheckConstraint(
+            "ingestion_status IN ('not_requested','queued','processing','indexed','failed') "
+            "AND ((ingestion_status = 'indexed') = (published_config IS NOT NULL))",
+            name="ck_documents_ingestion_status",
+        ),
+        CheckConstraint(
+            "document_type <> 'sec_10k' OR (company_id IS NOT NULL AND fiscal_year IS NOT NULL "
+            "AND fiscal_year BETWEEN 2022 AND 2024 AND source_url IS NOT NULL "
+            "AND accession_number IS NOT NULL AND filing_form IS NOT NULL AND filing_form = '10-K' "
+            "AND report_date IS NOT NULL AND filed_date IS NOT NULL AND filed_date > report_date "
+            "AND content_type IS NOT NULL AND content_type = 'text/html' "
+            "AND status IN ('uploading','stored'))",
+            name="ck_documents_sec_filing",
+        ),
+        Index(
+            "uq_documents_sec_accession",
+            "workspace_id",
+            "company_id",
+            "accession_number",
+            unique=True,
+            postgresql_where=text("document_type = 'sec_10k'"),
+        ),
         CheckConstraint("size_bytes > 0", name="ck_documents_size"),
         CheckConstraint("file_hash ~ '^[0-9a-f]{64}$'", name="ck_documents_sha256"),
         CheckConstraint(
@@ -137,6 +172,13 @@ class Document(Base):
     document_type: Mapped[str] = mapped_column(String(24))
     source_url: Mapped[str | None]
     accession_number: Mapped[str | None] = mapped_column(String(32))
+    filing_form: Mapped[str | None] = mapped_column(String(10))
+    report_date: Mapped[date | None]
+    filed_date: Mapped[date | None]
+    ingestion_status: Mapped[str] = mapped_column(
+        String(24), server_default="not_requested"
+    )
+    published_config: Mapped[str | None] = mapped_column(String(64))
     filename: Mapped[str | None] = mapped_column(String(255))
     content_type: Mapped[str | None] = mapped_column(String(127))
     size_bytes: Mapped[int]
@@ -149,3 +191,161 @@ class Document(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class IngestionJob(Base):
+    __tablename__ = "ingestion_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "(kind = 'sec' AND company_id IS NOT NULL AND fiscal_year IS NOT NULL "
+            "AND fiscal_year BETWEEN 2022 AND 2024 AND pdf_id IS NULL) OR "
+            "(kind = 'pdf' AND company_id IS NULL AND fiscal_year IS NULL "
+            "AND pdf_id IS NOT NULL AND document_id IS NOT NULL AND document_id = pdf_id)",
+            name="ck_ingestion_jobs_target",
+        ),
+        CheckConstraint(
+            "status IN ('queued','processing','succeeded','failed') AND attempts >= 0 "
+            "AND generation > 0 AND ((status = 'processing') = (attempt_token IS NOT NULL)) "
+            "AND ((status = 'processing') = (lease_until IS NOT NULL))",
+            name="ck_ingestion_jobs_state",
+        ),
+        ForeignKeyConstraint(
+            ("workspace_id", "document_id"),
+            ("documents.workspace_id", "documents.id"),
+            name="fk_ingestion_jobs_document",
+            ondelete="CASCADE",
+        ),
+        Index(
+            "uq_ingestion_jobs_sec",
+            "workspace_id",
+            "company_id",
+            "fiscal_year",
+            unique=True,
+            postgresql_where=text("kind = 'sec'"),
+        ),
+        Index(
+            "uq_ingestion_jobs_pdf",
+            "workspace_id",
+            "pdf_id",
+            unique=True,
+            postgresql_where=text("kind = 'pdf'"),
+        ),
+        Index("ix_ingestion_jobs_workspace_status", "workspace_id", "status"),
+        Index(
+            "ix_ingestion_jobs_due",
+            "next_attempt_at",
+            postgresql_where=text("status = 'queued'"),
+        ),
+        Index(
+            "ix_ingestion_jobs_expired",
+            "lease_until",
+            postgresql_where=text("status = 'processing'"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    kind: Mapped[str] = mapped_column(String(8))
+    company_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("companies.id", ondelete="RESTRICT")
+    )
+    fiscal_year: Mapped[int | None]
+    pdf_id: Mapped[UUID | None]
+    document_id: Mapped[UUID | None]
+    status: Mapped[str] = mapped_column(String(12), server_default="queued")
+    generation: Mapped[int] = mapped_column(server_default="1")
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    attempt_token: Mapped[UUID | None]
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    error_code: Mapped[str | None] = mapped_column(String(48))
+    coverage: Mapped[dict] = mapped_column(JSONB, server_default="{}")
+
+
+class FinancialFact(Base):
+    __tablename__ = "financial_facts"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "metric",
+            "taxonomy",
+            "concept",
+            "unit",
+            "period_start",
+            "period_end",
+            "accession_number",
+            "value",
+            name="uq_financial_facts_observation",
+            postgresql_nulls_not_distinct=True,
+        ),
+        CheckConstraint(
+            "unit = 'USD' AND fiscal_year BETWEEN 2022 AND 2024 AND form IN ('10-K','10-K/A') "
+            "AND filed_date > period_end AND (period_start IS NULL OR period_start < period_end)",
+            name="ck_financial_facts_period",
+        ),
+        Index(
+            "ix_financial_facts_lookup",
+            "company_id",
+            "metric",
+            "fiscal_year",
+            "filed_date",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    company_id: Mapped[UUID] = mapped_column(
+        ForeignKey("companies.id", ondelete="RESTRICT")
+    )
+    metric: Mapped[str] = mapped_column(String(24))
+    taxonomy: Mapped[str] = mapped_column(String(24))
+    concept: Mapped[str] = mapped_column(String(128))
+    value: Mapped[Decimal] = mapped_column(Numeric)
+    unit: Mapped[str] = mapped_column(String(12))
+    fiscal_year: Mapped[int]
+    period_start: Mapped[date | None]
+    period_end: Mapped[date]
+    form: Mapped[str] = mapped_column(String(10))
+    accession_number: Mapped[str] = mapped_column(String(32))
+    filed_date: Mapped[date]
+    provenance: Mapped[dict] = mapped_column(JSONB)
+
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id",
+            "configuration",
+            "position",
+            name="uq_document_chunks_position",
+        ),
+        CheckConstraint(
+            "position >= 0 AND content <> ''", name="ck_document_chunks_content"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    document_id: Mapped[UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE")
+    )
+    position: Mapped[int]
+    content: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    configuration: Mapped[str] = mapped_column(String(64))
+    parser_version: Mapped[str] = mapped_column(String(64))
+    chunker_version: Mapped[str] = mapped_column(String(24))
+    section: Mapped[str | None] = mapped_column(Text)
+    locator: Mapped[dict] = mapped_column(JSONB)
