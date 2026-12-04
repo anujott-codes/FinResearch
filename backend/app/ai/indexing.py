@@ -1,4 +1,5 @@
 import asyncio
+import math
 from uuid import UUID
 
 import httpx
@@ -81,6 +82,59 @@ class ChromaIndex:
                 "metadatas": metadata,
             },
         )
+
+    async def inspect_projection(
+        self, workspace_id: UUID, expected_id: UUID, identity: str, dimensions: int
+    ) -> None:
+        record = await self.request(
+            "GET", f"/{collection_name(workspace_id)}", allow_missing=True
+        )
+        if (
+            not isinstance(record, dict)
+            or record.get("id") != str(expected_id)
+            or record.get("metadata")
+            != {"embedding_identity": identity, "dimensions": dimensions}
+            or record.get("dimension") != dimensions
+        ):
+            raise IngestionError("index_rebuild_required")
+
+    async def query(
+        self, collection: UUID, vector: list[float], eligible: set[UUID], limit: int
+    ) -> list[UUID]:
+        if not eligible:
+            return []
+        allowed = {str(chunk_id): chunk_id for chunk_id in eligible}
+        count = min(limit, len(allowed))
+        result = await self.request(
+            "POST",
+            f"/{collection}/query",
+            json={
+                "query_embeddings": [vector],
+                "ids": sorted(allowed),
+                "n_results": count,
+                "include": ["distances"],
+            },
+        )
+        try:
+            [ids] = result["ids"]
+            [distances] = result["distances"]
+            if (
+                not isinstance(ids, list)
+                or not isinstance(distances, list)
+                or not 0 < len(ids) <= count
+                or len(set(ids)) != len(ids)
+                or any(
+                    type(distance) not in (int, float) or not math.isfinite(distance)
+                    for distance in distances
+                )
+            ):
+                raise ValueError
+            return [
+                allowed[record_id]
+                for _, record_id in sorted(zip(distances, ids, strict=True))
+            ]
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise IngestionError("index_invalid_response") from exc
 
     async def delete(self, workspace_id: UUID) -> None:
         await self.request(

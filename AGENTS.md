@@ -353,11 +353,11 @@ Next.js auth/workspace/document/research UI, charts and citations, saved reports
 ## 13. Explicit non-goals and open decisions
 
 - No stock prediction, trading, personalized investment advice, live market feeds, model training, arbitrary agent code execution, Kubernetes or unnecessary microservices.
-- M3 uses Gemini Embedding 2, lxml for SEC HTML, and pdfplumber for PDF text and basic tables. The research LLM, reranker, and cloud instance sizing remain open.
+- M3 uses Gemini Embedding 2, lxml for SEC HTML, and pdfplumber for PDF text and basic tables. M4 uses hybrid retrieval by default and offers local FlashRank TinyBERT reranking. The M5 research LLM and cloud instance sizing remain open.
 - Full collaborative RBAC, shared public document vector corpus, advanced OCR/chart interpretation, report export and progress replay are enhancements; prioritize the core workflow first.
 - Initial collection-per-workspace design duplicates public embeddings; optimize only after measuring cost and isolation requirements.
 - This guide is a design baseline, not a guarantee of scalability or correctness. Validate SEC facts, parser behavior, dependency compatibility and deployment resource use during implementation.
 
 ## 14. Current work
 
-M1 and M2 are complete. The M3 ingestion specification is in `specs/m3_data_ingestion_financial_facts.md`, with setup and recovery instructions in `backend/README.md`. Work on later milestones starts when explicitly requested.
+M1 through M4 are complete. The M3 and M4 specifications are in `specs/`, with setup and recovery instructions in `backend/README.md` and measured retrieval results in `docs/m4_retrieval_evaluation.md`. Work on later milestones starts when explicitly requested.

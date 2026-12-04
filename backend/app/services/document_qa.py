@@ -1,0 +1,105 @@
+from uuid import UUID
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.answers import AnswerGenerator, ContextPassage
+from app.schemas.retrieval import (
+    AnswerResponse,
+    CanonicalPassage,
+    GeneratedAnswer,
+    Passage,
+    SearchRequest,
+)
+from app.services.retrieval import RetrievalClients, check_projection, rank_passages
+from app.services.retrieval_errors import RetrievalUnavailable
+
+CONTEXT_BYTES = 6000
+INPUT_TOKENS = 8192
+
+
+def build_context(rows: list[CanonicalPassage]) -> list[ContextPassage]:
+    context = []
+    hashes = set()
+    remaining = CONTEXT_BYTES
+    for row in rows[:5]:
+        passage = row.passage
+        size = len(passage.content.encode("utf-8"))
+        if row.content_hash not in hashes and size <= remaining:
+            hashes.add(row.content_hash)
+            remaining -= size
+            context.append(
+                ContextPassage(
+                    passage.evidence_id,
+                    passage.ticker,
+                    passage.fiscal_year,
+                    passage.section,
+                    passage.content,
+                )
+            )
+    return context
+
+
+def validate_answer(
+    answer: GeneratedAnswer, context: list[ContextPassage], rows: list[CanonicalPassage]
+) -> list[Passage]:
+    if answer.status == "insufficient_evidence" and not answer.statements:
+        return []
+    if answer.status != "answered" or not answer.statements:
+        raise RetrievalUnavailable
+    supplied = {p.evidence_id: " ".join(p.text.split()) for p in context}
+    used = set()
+    for statement in answer.statements:
+        ids = set()
+        for support in statement.supports:
+            evidence_id = support.evidence_id
+            quote = " ".join(support.quote.split())
+            if (
+                evidence_id in ids
+                or evidence_id not in supplied
+                or not quote
+                or quote not in supplied[evidence_id]
+            ):
+                raise RetrievalUnavailable
+            ids.add(evidence_id)
+        used.update(ids)
+    return [row.passage for row in rows if row.passage.evidence_id in used]
+
+
+async def answer_question(
+    db: AsyncSession,
+    owner_id: UUID,
+    workspace_id: UUID,
+    request: SearchRequest,
+    clients: RetrievalClients,
+    generator: AnswerGenerator,
+) -> AnswerResponse:
+    result = await rank_passages(
+        db, owner_id, workspace_id, request, clients, for_answer=True
+    )
+    context = build_context(result.passages)
+    output = GeneratedAnswer(status="insufficient_evidence", statements=[])
+    try:
+        if context:
+            await check_projection(db, owner_id, workspace_id, result.projection)
+            count = await generator.count(request.query, context)
+            if count > INPUT_TOKENS:
+                context.pop()
+                if context:
+                    await check_projection(
+                        db, owner_id, workspace_id, result.projection
+                    )
+                    count = await generator.count(request.query, context)
+            if context and count <= INPUT_TOKENS:
+                await check_projection(db, owner_id, workspace_id, result.projection)
+                output = await generator.generate(request.query, context)
+        citations = validate_answer(output, context, result.passages)
+    except RetrievalUnavailable:
+        await check_projection(db, owner_id, workspace_id, result.projection)
+        raise
+    await check_projection(db, owner_id, workspace_id, result.projection)
+    return AnswerResponse(
+        mode=result.mode,
+        index_version=result.projection.version,
+        citations=citations,
+        **output.model_dump(),
+    )

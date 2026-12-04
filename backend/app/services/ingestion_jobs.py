@@ -57,23 +57,26 @@ def relevant_jobs():
     )
 
 
+def published_document():
+    return and_(
+        Document.published_config.is_not(None),
+        or_(
+            Document.document_type == "uploaded_pdf",
+            and_(
+                Document.document_type == "sec_10k",
+                selected_pair(
+                    Document.workspace_id, Document.company_id, Document.fiscal_year
+                ),
+            ),
+        ),
+    )
+
+
 async def eligible_documents(db: AsyncSession, workspace_id: UUID) -> set[UUID]:
     return set(
         await db.scalars(
             select(Document.id).where(
-                Document.workspace_id == workspace_id,
-                Document.published_config.is_not(None),
-                or_(
-                    Document.document_type == "uploaded_pdf",
-                    and_(
-                        Document.document_type == "sec_10k",
-                        selected_pair(
-                            Document.workspace_id,
-                            Document.company_id,
-                            Document.fiscal_year,
-                        ),
-                    ),
-                ),
+                Document.workspace_id == workspace_id, published_document()
             )
         )
     )

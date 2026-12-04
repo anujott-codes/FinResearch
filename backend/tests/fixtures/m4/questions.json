@@ -1,0 +1,524 @@
+{
+  "version": "sec-six-v2",
+  "parser": "lxml-html-3",
+  "chunker": "section-page-1",
+  "embedding_identity": "gemini:gemini-embedding-2:768:document-v1",
+  "configuration": "5aeca71cfcc284b95f65cad975a7addbf634fa5d178fd727c727de3663dbb9ef",
+  "filings": [
+    {
+      "ticker": "AAPL",
+      "year": 2022,
+      "accession": "0000320193-22-000108",
+      "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019322000108/aapl-20220924.htm",
+      "original_sha256": "130ce67b13dfe2217e98dbd72c86c7d264f1b16bfc79937d459a243071368669",
+      "chunks": 320,
+      "canonical_sha256": "af0b26ec51fced35bfbe6031fb8f94ef0ccf78f6d87f2017dc23fefff059d587",
+      "v1_original_sha256": "4920245cfc599796d86aca7bb153adc1764705db82fe6f710a38e5441bfcf769"
+    },
+    {
+      "ticker": "AAPL",
+      "year": 2023,
+      "accession": "0000320193-23-000106",
+      "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019323000106/aapl-20230930.htm",
+      "original_sha256": "e8a63eb4618c4c6f736705cda2f39b8f355d7f4d59798c5f92085a4989c7d43b",
+      "chunks": 338,
+      "canonical_sha256": "1fbb994832822c2a76fa8806b99abb16dc2df6ee0901deccbf1aec75b5538fd2",
+      "v1_original_sha256": "004e5d67000f59743bac5dc8040dfd7cb36ec7c109e9c953dd98892d226306b0"
+    },
+    {
+      "ticker": "AAPL",
+      "year": 2024,
+      "accession": "0000320193-24-000123",
+      "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+      "original_sha256": "467cd23e578c0737967464776a614f13d9455e70453709b6d9ae9b9484821dd5",
+      "chunks": 367,
+      "canonical_sha256": "b3ba06b4147fbe7d112d3ea35649facaea642bc02a4c9c0e8b70b37deb50151d",
+      "v1_original_sha256": "861db6b2385b2d3f8a053b14dc67a55b0fe45648bb9960fdbfa92734cedd5341"
+    },
+    {
+      "ticker": "MSFT",
+      "year": 2022,
+      "accession": "0001564590-22-026876",
+      "url": "https://www.sec.gov/Archives/edgar/data/789019/000156459022026876/msft-10k_20220630.htm",
+      "original_sha256": "47caec3c971356aa36c6dc0cec3ab6464b5fb99e77f36a46fab8c361a69c0eae",
+      "chunks": 448,
+      "canonical_sha256": "5bb28d1f4fce36e70dc6a73b0658aa472d2db06c1727afeee863488b76020c3a",
+      "v1_original_sha256": "6d3879a47bc2e789aa5b57f6692b71afbc162c9dbeb3cb822c47ea2d9cafd80d"
+    },
+    {
+      "ticker": "MSFT",
+      "year": 2023,
+      "accession": "0000950170-23-035122",
+      "url": "https://www.sec.gov/Archives/edgar/data/789019/000095017023035122/msft-20230630.htm",
+      "original_sha256": "a779c36061c41a332c4e2bf55a26ef702bf6ac75cf157198fac3bfecac432dca",
+      "chunks": 446,
+      "canonical_sha256": "ed39db59e93718a5ba16280ad61405a4ed7660f6ffe1fb443f94faf32eac0bfa",
+      "v1_original_sha256": "a5941a9b9ea1a435597fa8eeb10a2e87c3d0d930e4cb9e20294a39bac8ea63c1"
+    },
+    {
+      "ticker": "MSFT",
+      "year": 2024,
+      "accession": "0000950170-24-087843",
+      "url": "https://www.sec.gov/Archives/edgar/data/789019/000095017024087843/msft-20240630.htm",
+      "original_sha256": "605bc912ab4802fc5b6c8f10f382fd376114d745da70e25cf02d130a71cec8dd",
+      "chunks": 463,
+      "canonical_sha256": "89cac2676190fb49796ee5c1fa1f6e4be62a8c8a209327cea523d34f8b827b78",
+      "v1_original_sha256": "2af8b9e61737d813cbec55aaa25252c290cb80fbbd407f79b1088a1c7eaa19bb"
+    }
+  ],
+  "questions": [
+    {
+      "id": "aapl-2022-supplier-disruption",
+      "query": "How could relying on one vendor for a component disrupt Apple's hardware business?",
+      "filters": {
+        "companies": [
+          "AAPL"
+        ],
+        "fiscal_years": [
+          2022
+        ]
+      },
+      "review": true,
+      "labels": [
+        {
+          "ticker": "AAPL",
+          "year": 2022,
+          "accession": "0000320193-22-000108",
+          "content_sha256": "3a61f656740980880c8d52636ba152f2db8184a7eee46afaeb0cbcc2258b0ecf",
+          "section": "Item 1A. Risk Factors",
+          "anchor": "ief5efb7a728d4285b6b4af1e880101bc_16"
+        }
+      ]
+    },
+    {
+      "id": "aapl-2022-macroeconomy",
+      "query": "What macroeconomic conditions could hurt Apple’s sales and operations in the 2022 filing?",
+      "filters": {
+        "companies": [
+          "AAPL"
+        ],
+        "fiscal_years": [
+          2022
+        ]
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "AAPL",
+          "year": 2022,
+          "accession": "0000320193-22-000108",
+          "content_sha256": "3f57285cee662bf70a28c4312976e9ab535795ee9d417a5280ebb718f31ca514",
+          "section": "Item 1A. Risk Factors",
+          "anchor": "ief5efb7a728d4285b6b4af1e880101bc_16"
+        }
+      ]
+    },
+    {
+      "id": "aapl-2022-income-statement-sales",
+      "query": "Find the total net sales line in the consolidated statement of operations for Apple FY2022.",
+      "filters": {
+        "companies": [
+          "AAPL"
+        ],
+        "section": "Item 8. Financial Statements and Supplementary Data"
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "AAPL",
+          "year": 2022,
+          "accession": "0000320193-22-000108",
+          "content_sha256": "fb8aa8dd4bdce20939c0568e9c5dc52cc3bf6e4656d3bfcfcbb3d8aac835d0a3",
+          "section": "Item 8. Financial Statements and Supplementary Data",
+          "anchor": "ief5efb7a728d4285b6b4af1e880101bc_73"
+        }
+      ]
+    },
+    {
+      "id": "aapl-2023-app-store",
+      "query": "Why did Apple expect to change its App Store business in response to European rules?",
+      "filters": {
+        "companies": [
+          "AAPL"
+        ],
+        "fiscal_years": [
+          2023
+        ]
+      },
+      "review": true,
+      "labels": [
+        {
+          "ticker": "AAPL",
+          "year": 2023,
+          "accession": "0000320193-23-000106",
+          "content_sha256": "b93d46b3379f8c5c85b21e71212591e892bfe92e0dc911041f28b8ed2da4d000",
+          "section": "Item 1A. Risk Factors",
+          "anchor": "i1cb1ba018cb1455aa66bd3f9ab0c5b1a_1579"
+        }
+      ]
+    },
+    {
+      "id": "aapl-2023-systems-disruption",
+      "query": "Which events can knock out Apple’s or its vendors' IT systems or networks?",
+      "filters": {
+        "companies": [
+          "AAPL"
+        ],
+        "fiscal_years": [
+          2023
+        ]
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "AAPL",
+          "year": 2023,
+          "accession": "0000320193-23-000106",
+          "content_sha256": "9d7957ab494d4e74d82f37c60ffa0c9ef2f0054bab9e172902da3a4c10584868",
+          "section": "Item 1A. Risk Factors",
+          "anchor": "i1cb1ba018cb1455aa66bd3f9ab0c5b1a_1579"
+        }
+      ]
+    },
+    {
+      "id": "aapl-2023-income-statement-sales",
+      "query": "Find the total net sales line in the consolidated statement of operations for Apple FY2023.",
+      "filters": {
+        "companies": [
+          "AAPL"
+        ],
+        "fiscal_years": [
+          2023
+        ]
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "AAPL",
+          "year": 2023,
+          "accession": "0000320193-23-000106",
+          "content_sha256": "586f8de2c14896a8fd10990773c9bff5adcf2a418945a34434fa5a72c65417ed",
+          "section": "Item 8. Financial Statements and Supplementary Data",
+          "anchor": "i1cb1ba018cb1455aa66bd3f9ab0c5b1a_73"
+        }
+      ]
+    },
+    {
+      "id": "aapl-2024-assembly",
+      "query": "Where are the partners that perform final assembly of substantially all Apple hardware primarily located?",
+      "filters": {
+        "companies": [
+          "AAPL"
+        ],
+        "fiscal_years": [
+          2024
+        ]
+      },
+      "review": true,
+      "labels": [
+        {
+          "ticker": "AAPL",
+          "year": 2024,
+          "accession": "0000320193-24-000123",
+          "content_sha256": "521b48eeec6d57dcc3febb3ea56514b84bfcbd26e6d959f78744826cda80f9da",
+          "section": "Item 1A. Risk Factors",
+          "anchor": "i7bfbfbe54b9647b1b4ba4ff4e0aba09d_52"
+        }
+      ]
+    },
+    {
+      "id": "aapl-2024-dma",
+      "query": "Find the FY2024 risk disclosure mentioning the Digital Markets Act and third-party applications.",
+      "filters": {
+        "companies": [
+          "AAPL"
+        ],
+        "fiscal_years": [
+          2024
+        ]
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "AAPL",
+          "year": 2024,
+          "accession": "0000320193-24-000123",
+          "content_sha256": "7b5372cd93c7b00ee5d54d0c15a95489d6aba2d25db02babccb117c3cd8c25bb",
+          "section": "Item 1A. Risk Factors",
+          "anchor": "i7bfbfbe54b9647b1b4ba4ff4e0aba09d_52"
+        }
+      ]
+    },
+    {
+      "id": "aapl-2024-income-statement-sales",
+      "query": "Find the total net sales line in the consolidated statement of operations for Apple FY2024.",
+      "filters": {
+        "companies": [
+          "AAPL"
+        ],
+        "fiscal_years": [
+          2024
+        ]
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "AAPL",
+          "year": 2024,
+          "accession": "0000320193-24-000123",
+          "content_sha256": "6e4b6c62f64ad9aeaabeeab8cf2b1590a3da3872e964b3b3c5ee9682d61a3c38",
+          "section": "Item 8. Financial Statements and Supplementary Data",
+          "anchor": "i7bfbfbe54b9647b1b4ba4ff4e0aba09d_169"
+        }
+      ]
+    },
+    {
+      "id": "msft-2022-nuance",
+      "query": "What capabilities did Microsoft say its acquisition of Nuance would bring together?",
+      "filters": {
+        "companies": [
+          "MSFT"
+        ],
+        "fiscal_years": [
+          2022
+        ]
+      },
+      "review": true,
+      "labels": [
+        {
+          "ticker": "MSFT",
+          "year": 2022,
+          "accession": "0001564590-22-026876",
+          "content_sha256": "087d162ee9c5492571176b049a3ad8de2c83befa2ca07ce0e671c12950356fd0",
+          "section": "ITEM 1. BUSINESS",
+          "anchor": "ITEM_1_BUSINESS"
+        }
+      ]
+    },
+    {
+      "id": "msft-2022-azure",
+      "query": "What computing and application capabilities could customers access through Azure's datacenters in FY2022?",
+      "filters": {
+        "companies": [
+          "MSFT"
+        ],
+        "fiscal_years": [
+          2022
+        ]
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "MSFT",
+          "year": 2022,
+          "accession": "0001564590-22-026876",
+          "content_sha256": "fac62d82e017c1a95097247383be2f552c8e4a32ff9b633183af21638c8ae38c",
+          "section": "ITEM 1. BUSINESS",
+          "anchor": "ITEM_1_BUSINESS"
+        }
+      ]
+    },
+    {
+      "id": "msft-2022-income-statement-revenue",
+      "query": "Find the total revenue line in Microsoft’s consolidated income statement for FY2022.",
+      "filters": {
+        "companies": [
+          "MSFT"
+        ],
+        "section": "ITEM 8. FINANCIAL STATEMENTS AND SUPPLEMENTARY DATA"
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "MSFT",
+          "year": 2022,
+          "accession": "0001564590-22-026876",
+          "content_sha256": "6d69c35680e1630fbe5ff70553387effd21353db2dd4390a3226bcf192538868",
+          "section": "ITEM 8. FINANCIAL STATEMENTS AND SUPPLEMENTARY DATA",
+          "anchor": "ITEM_8_FINANCIAL_STATEMENTS_AND_SUPPLEM"
+        }
+      ]
+    },
+    {
+      "id": "msft-2023-openai",
+      "query": "How did Microsoft describe Azure’s relationship to OpenAI workloads in its FY2023 business overview?",
+      "filters": {
+        "companies": [
+          "MSFT"
+        ],
+        "fiscal_years": [
+          2023
+        ]
+      },
+      "review": true,
+      "labels": [
+        {
+          "ticker": "MSFT",
+          "year": 2023,
+          "accession": "0000950170-23-035122",
+          "content_sha256": "e236b4b71ba6519ac59a1d53f36a40e5a24eb24d098c106173fbf68e3e8a234d",
+          "section": "ITEM 1. B USINESS",
+          "anchor": "item_1_business"
+        }
+      ]
+    },
+    {
+      "id": "msft-2023-azure-competition",
+      "query": "Which companies did Microsoft name as competitors to Azure in FY2023?",
+      "filters": {
+        "companies": [
+          "MSFT"
+        ],
+        "fiscal_years": [
+          2023
+        ]
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "MSFT",
+          "year": 2023,
+          "accession": "0000950170-23-035122",
+          "content_sha256": "7a8738ec0af481c1852a3be8d5d009407c71627709d09945dd925c6dffc442bd",
+          "section": "ITEM 1. B USINESS",
+          "anchor": "item_1_business"
+        }
+      ]
+    },
+    {
+      "id": "msft-2023-income-statement-revenue",
+      "query": "Find the total revenue line in Microsoft’s consolidated income statement for FY2023.",
+      "filters": {
+        "companies": [
+          "MSFT"
+        ],
+        "fiscal_years": [
+          2023
+        ]
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "MSFT",
+          "year": 2023,
+          "accession": "0000950170-23-035122",
+          "content_sha256": "4166a6dca522834cd912401de4dbdc1b1a797d97d00c0ff0b41590e194e70a6b",
+          "section": "ITEM 8. FINANCIAL STATE MENTS AND SUPPLEMENTARY DATA",
+          "anchor": "item_8_financial_statements_and_supplem"
+        }
+      ]
+    },
+    {
+      "id": "msft-2024-ai-safety-risk",
+      "query": "What risks did Microsoft describe in FY2024 from developing and using AI products, including biased or harmful output?",
+      "filters": {
+        "companies": [
+          "MSFT"
+        ],
+        "fiscal_years": [
+          2024
+        ]
+      },
+      "review": true,
+      "labels": [
+        {
+          "ticker": "MSFT",
+          "year": 2024,
+          "accession": "0000950170-24-087843",
+          "content_sha256": "c79b26cdfcd229396ea94e427b345ad4c697c0ef961922112d63340677520612",
+          "section": "ITEM 1A. RIS K FACTORS",
+          "anchor": "item_1a_risk_factors"
+        }
+      ]
+    },
+    {
+      "id": "msft-2024-unused-ai-infrastructure",
+      "query": "What could happen if Microsoft’s new services did not attract enough use to match its infrastructure investments?",
+      "filters": {
+        "companies": [
+          "MSFT"
+        ],
+        "fiscal_years": [
+          2024
+        ]
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "MSFT",
+          "year": 2024,
+          "accession": "0000950170-24-087843",
+          "content_sha256": "3eb18927650d7342039e3918e45b56b13da683118c3ee2c53931fcb408afad88",
+          "section": "ITEM 1A. RIS K FACTORS",
+          "anchor": "item_1a_risk_factors"
+        }
+      ]
+    },
+    {
+      "id": "msft-2024-income-statement-revenue",
+      "query": "Find the total revenue line in Microsoft’s consolidated income statement for FY2024.",
+      "filters": {
+        "companies": [
+          "MSFT"
+        ],
+        "fiscal_years": [
+          2024
+        ]
+      },
+      "review": false,
+      "labels": [
+        {
+          "ticker": "MSFT",
+          "year": 2024,
+          "accession": "0000950170-24-087843",
+          "content_sha256": "5f41a703d15a172dc670439301fee098d065f3da0dbe750b533d9e1ebb562abb",
+          "section": "ITEM 8. FINANCIAL STATE MENTS AND SUPPLEMENTARY DATA",
+          "anchor": "item_8_financial_statements_and_supplem"
+        }
+      ]
+    },
+    {
+      "id": "absent-private-pdf",
+      "query": "What review deadline is in the uploaded due diligence memo?",
+      "filters": {
+        "document_type": "uploaded_pdf"
+      },
+      "review": true,
+      "labels": []
+    },
+    {
+      "id": "absent-section",
+      "query": "Who led the oceanographic survey?",
+      "filters": {
+        "section": "Deep Ocean Expedition"
+      },
+      "review": true,
+      "labels": []
+    },
+    {
+      "id": "absent-apple-later-year",
+      "query": "What year-over-year revenue figure did Apple report for fiscal 2026?",
+      "filters": {
+        "companies": [
+          "AAPL"
+        ]
+      },
+      "review": true,
+      "labels": []
+    },
+    {
+      "id": "absent-microsoft-patent",
+      "query": "What is the patent number for Microsoft’s Cuernavaca tidal power turbine described in FY2024?",
+      "filters": {
+        "companies": [
+          "MSFT"
+        ],
+        "fiscal_years": [
+          2024
+        ]
+      },
+      "review": true,
+      "labels": []
+    }
+  ]
+}

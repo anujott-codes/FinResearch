@@ -144,3 +144,14 @@ class IngestionSettings(ChromaSettings):
                 "SEC_USER_AGENT must identify the application and an email contact"
             )
         return value
+
+
+class RetrievalSettings(ChromaSettings):
+    retrieval_enabled: bool = False
+    retrieval_mode: Literal["dense", "hybrid", "reranked"] = "hybrid"
+    retrieval_reranker_cache_dir: str = ""
+    document_qa_enabled: bool = False
+    document_qa_model: Annotated[str, Field(pattern=r"^(?:gemini-[a-z0-9.-]+)?$")] = ""
+    gemini_api_key: SecretStr = SecretStr("")
+    allow_hosted_private_pdfs: bool = False
+    allow_hosted_private_qa: bool = False

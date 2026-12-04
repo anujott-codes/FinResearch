@@ -389,3 +389,136 @@ async def main():
 asyncio.run(main())
 PY
 ```
+
+## Start M4 retrieval and document Q&A
+
+Search uses PostgreSQL and the existing Chroma HTTP server. From the repository
+root, start `docker compose up -d --wait postgres chroma` and follow the normal
+API setup. The Redis broker, MinIO, and the Celery worker are needed when
+ingesting or rebuilding documents. Already published M3 workspaces can be
+searched while ingestion is off. If Chroma returns a projection error, follow
+the M3 reset and rebuild procedure for that workspace once ingestion is paused.
+
+In the root `.env`, set `RETRIEVAL_ENABLED=true` and use an authorized
+`GEMINI_API_KEY`. The default `RETRIEVAL_MODE=hybrid` combines dense and
+lexical results. `dense` and `reranked` are also selectable per request.
+Enable `DOCUMENT_QA_ENABLED=true` and set `DOCUMENT_QA_MODEL` to a Gemini
+Developer API model that supports token counting and structured generation.
+The M4 live evaluation used `DOCUMENT_QA_MODEL=gemini-3.1-flash-lite`.
+The two route switches are independent. Both search and Q&A send the question
+to Gemini for embedding. Q&A also sends selected passages to Gemini for token
+counting and generation. Providers can charge for usage. Enable
+`ALLOW_HOSTED_PRIVATE_QA=true` only when the key belongs to an actively billed
+project and you have permission to disclose the passages. PDF passages enter
+hosted Q&A only when that flag and `ALLOW_HOSTED_PRIVATE_PDFS` are both true.
+The workspace owner can search or resolve published PDF evidence without
+enabling its use in generated answers. Review [Gemini data use terms](https://ai.google.dev/gemini-api/terms)
+and [pricing](https://ai.google.dev/gemini-api/docs/pricing) before enabling
+the hosted routes.
+
+### Try M4 retrieval
+
+Use the workspace URL and bearer token from the upload example. The workspace
+must have published text from the Microsoft FY2024 filing. The first command
+saves the local search response temporarily to extract its first evidence ID.
+
+```sh
+question='{"query":"What risks did Microsoft describe for harmful AI output?","filters":{"companies":["MSFT"],"fiscal_years":[2024]},"mode":"hybrid"}'
+result_file=$(mktemp)
+curl -fsS "$workspace_url/documents/search" -H "Authorization: Bearer $token" \
+  -H 'Content-Type: application/json' -d "$question" > "$result_file"
+evidence_id=$(uv run --locked python -c 'import json,sys; print(json.load(sys.stdin)["passages"][0]["evidence_id"])' < "$result_file")
+rm -f "$result_file"
+curl -fsS "$workspace_url/evidence/$evidence_id" -H "Authorization: Bearer $token"
+curl -fsS "$workspace_url/query" -H "Authorization: Bearer $token" \
+  -H 'Content-Type: application/json' -d "$question"
+```
+
+Both POST routes accept up to 16 KiB of encoded JSON, including whitespace.
+Larger bodies return `413 Content Too Large` before JSON parsing. The
+1,000-character limit on the trimmed question still applies.
+
+An empty search returns an empty passages array. Q&A returns
+`insufficient_evidence` when its context cannot support an answer.
+Evidence lookup returns the canonical passage and source, including a SEC
+fragment when available or the private PDF filename and page. A 409 reporting
+a corpus change can be retried. A 409 reporting the 12,000-chunk workspace limit
+requires narrowing the selected filing scope or using a smaller workspace.
+Filtering a request does not reduce the workspace-wide limit. Each request
+returns up to five passages. The workspace owner can compare the evidence text
+with the original filing or PDF, including when a quote supports only part
+of a generated statement.
+
+### Provision local reranking
+
+Install the optional extra from `backend/` using
+`uv sync --locked --extra reranking`. Create a local directory outside the
+repository and point `RETRIEVAL_RERANKER_CACHE_DIR` at it. Download the pinned
+[FlashRank TinyBERT archive](https://huggingface.co/prithivida/flashrank/blob/923ebeb7bea0966f7d369d3f6293fc8faf37110a/ms-marco-TinyBERT-L-2-v2.zip).
+Its SHA-256 is
+`752eddf1c5ece3c5e6115e9ab52eb3b16436bbf9b3a091cbb62b5b8eadc47105`.
+The [model repository](https://huggingface.co/prithivida/flashrank) identifies
+the model assets as CC BY-SA 4.0. Credit Prithivi Da and FlashRank if redistributing
+them. The [FlashRank code](https://github.com/PrithivirajDamodaran/FlashRank)
+is distributed separately under Apache-2.0.
+
+After verification, extract the `ms-marco-TinyBERT-L-2-v2/` directory into that
+cache directory. It contains the ONNX model and four tokenizer/configuration
+files. For example, from within the cache directory:
+
+```sh
+printf '%s  %s\n' \
+  752eddf1c5ece3c5e6115e9ab52eb3b16436bbf9b3a091cbb62b5b8eadc47105 \
+  ms-marco-TinyBERT-L-2-v2.zip | shasum -a 256 -c
+unzip -n ms-marco-TinyBERT-L-2-v2.zip 'ms-marco-TinyBERT-L-2-v2/*'
+```
+
+A request asking for `reranked` returns 503 if the extra or weights are
+unavailable. Model loading and scoring run locally. The API does not download
+model files.
+
+### Verify and evaluate M4
+
+Use a disposable PostgreSQL database ending in `_test` and disposable Chroma,
+as described above. Set `TEST_DATABASE_URL` and `TEST_CHROMA_URL`. From
+`backend/` run:
+
+```sh
+uv sync --locked
+uv run --locked pytest
+uv run --locked pytest -m 'postgres and retrieval'
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+```
+
+Ingest all six full public filings with M3 in a fresh SEC-only workspace and
+wait for publication. From `backend/`, check the published corpus and labels
+before starting the benchmark.
+
+```sh
+uv run --locked python -m app.ai.evaluation \
+  --workspace-id "$workspace_id" --validate-only
+```
+
+This preflight reads PostgreSQL without a Gemini key or a Chroma request. It
+checks all 2,382 published chunks against the `sec-six-v2` fingerprints and
+reports the current and freeze-time raw file hashes. Fresh SEC downloads can
+have different raw hashes while producing the same ordered chunks. If a
+canonical fingerprint differs, inspect the named filing and the pinned M3
+parser and chunker versions before creating a new benchmark version.
+
+Enable authorized Gemini retrieval and provision the local reranker. Run the
+following from `backend/`, substituting the disposable workspace UUID.
+
+```sh
+uv run --locked --extra reranking python -m app.ai.evaluation \
+  --workspace-id "$workspace_id" --modes dense hybrid reranked \
+  --questions tests/fixtures/m4/questions.json --interval 1
+```
+
+Pass `--modes dense` for the initial dense-only experiment. Pass `--qa` for
+the additional public-question and citation review with the configured
+generation model. It returns candidate answers as JSON for manual review.
+The evaluator validates the corpus against the checked-in manifest and
+disables private passage egress. See [the evaluation record](../docs/m4_retrieval_evaluation.md)
+for the dataset, metrics, and run details.

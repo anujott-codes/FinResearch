@@ -24,9 +24,18 @@ class Embedder(Protocol):
     ) -> list[list[float]]: ...
 
 
+class QueryEmbedder(Protocol):
+    identity: str
+    dimensions: int
+    query_version: str
+
+    async def embed_query(self, query: str) -> list[float]: ...
+
+
 class GeminiEmbedder:
     identity = GEMINI_IDENTITY
     dimensions = GEMINI_DIMENSIONS
+    query_version = "search-result-v1"
 
     def __init__(self, http: httpx.AsyncClient, api_key: str) -> None:
         self.http = http
@@ -35,15 +44,27 @@ class GeminiEmbedder:
     async def embed(
         self, contents: Sequence[str], title: str | None
     ) -> list[list[float]]:
+        return await self._embed_texts(
+            [f"title: {title or 'none'} | text: {content}" for content in contents]
+        )
+
+    async def embed_query(self, query: str) -> list[float]:
+        if not self.api_key.strip():
+            raise IngestionError("embedding_unavailable")
+        vectors = await self._embed_texts([f"task: search result | query: {query}"])
+        check_vectors(vectors, 1, self.dimensions)
+        if not any(vectors[0]):
+            raise IngestionError("embedding_invalid_response")
+        return vectors[0]
+
+    async def _embed_texts(self, inputs: Sequence[str]) -> list[list[float]]:
         requests = [
             {
                 "model": f"models/{GEMINI_MODEL}",
-                "content": {
-                    "parts": [{"text": f"title: {title or 'none'} | text: {content}"}]
-                },
+                "content": {"parts": [{"text": content}]},
                 "outputDimensionality": self.dimensions,
             }
-            for content in contents
+            for content in inputs
         ]
         try:
             async with asyncio.timeout(20):

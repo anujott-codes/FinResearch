@@ -5,12 +5,11 @@ from uuid import UUID
 
 import httpx
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
 
 from app.ai.embeddings import GeminiEmbedder
 from app.ai.indexing import ChromaIndex
-from app.core.config import DatabaseSettings, IngestionSettings
+from app.core.config import IngestionSettings
+from app.db.session import standalone_sessions as worker_sessions
 from app.services.ingestion import IngestionClients, run_delivery
 from app.services.ingestion_jobs import Dispatch
 from app.services.sec import SECClient
@@ -19,20 +18,6 @@ from app.workers.celery_app import app
 from app.workers.publishing import TASK_NAME, dispatch_jobs
 
 logger = logging.getLogger(__name__)
-
-
-@asynccontextmanager
-async def worker_sessions():
-    engine = create_async_engine(
-        DatabaseSettings().database_url.get_secret_value(),
-        poolclass=NullPool,
-        hide_parameters=True,
-        connect_args={"timeout": 5},
-    )
-    try:
-        yield async_sessionmaker(engine, expire_on_commit=False)
-    finally:
-        await engine.dispose()
 
 
 @asynccontextmanager

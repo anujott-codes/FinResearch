@@ -10,7 +10,7 @@ dependencies = [
     "boto3>=1.40,<2",
     "celery[redis]>=5.7,<5.8",
     "email-validator>=2,<3",
-    "fastapi>=0.115,<1.0",
+    "fastapi>=0.165,<1.0",
     "httpx>=0.28,<1.0",
     "lxml>=6,<7",
     "pdfplumber>=0.11,<0.12",
@@ -19,6 +19,11 @@ dependencies = [
     "python-multipart>=0.0.34,<0.1",
     "sqlalchemy[asyncio]>=2,<3",
     "uvicorn>=0.34,<1.0",
+]
+
+[project.optional-dependencies]
+reranking = [
+    "flashrank==0.2.10",
 ]
 
 [dependency-groups]
@@ -35,6 +40,7 @@ markers = [
     "postgres: requires a dedicated PostgreSQL test database",
     "minio: requires a dedicated private MinIO test bucket",
     "ingestion: requires the complete disposable ingestion service stack",
+    "retrieval: requires disposable PostgreSQL and Chroma services",
 ]
 
 [tool.ruff]
