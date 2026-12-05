@@ -360,4 +360,4 @@ Next.js auth/workspace/document/research UI, charts and citations, saved reports
 
 ## 14. Current work
 
-M1 through M4 are complete. The M3 and M4 specifications are in `specs/`, with setup and recovery instructions in `backend/README.md` and measured retrieval results in `docs/m4_retrieval_evaluation.md`. Work on later milestones starts when explicitly requested.
+M1 through M5 are complete. The milestone specifications and M5 verification report are in `specs/`. Setup and recovery instructions are in `backend/README.md`, and measured retrieval results are in `docs/m4_retrieval_evaluation.md`. M5 provides synchronous research and saved reports. M6 background research and SSE start when explicitly requested.

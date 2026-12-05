@@ -1,7 +1,7 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID
 
@@ -26,6 +26,11 @@ CONCEPTS = {
 INSTANT = {"total_assets", "total_liabilities"}
 
 
+def annual_period(ticker: str, year: int, metric: str) -> tuple[date | None, date]:
+    prior, end = FISCAL_END[ticker][year - 2022 : year - 2020]
+    return (None if metric in INSTANT else prior + timedelta(days=1)), end
+
+
 def normalize(
     company_id: UUID,
     ticker: str,
@@ -33,11 +38,9 @@ def normalize(
     concepts: dict,
     filings: dict[str, Filing],
 ) -> list[dict]:
-    prior, end = FISCAL_END[ticker][year - 2022 : year - 2020]
-    start = prior + timedelta(days=1)
     normalized = {}
     for metric, names in CONCEPTS.items():
-        expected_start = None if metric in INSTANT else start
+        expected_start, end = annual_period(ticker, year, metric)
         for concept in names:
             item = concepts.get(concept, {})
             units = item.get("units", {}) if isinstance(item, dict) else {}

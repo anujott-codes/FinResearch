@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.routing import APIRoute
 
 from app.api.dependencies import Database, Owner
+from app.api.research import run_request
+from app.schemas.research import QueryRequest, ResearchAnswer, ResearchRunResponse
 from app.schemas.retrieval import AnswerResponse, Passage, SearchRequest, SearchResponse
 from app.services.document_qa import answer_question
 from app.services.retrieval import (
@@ -76,15 +78,22 @@ async def search(
 @router.post("/query", max_body_size=RETRIEVAL_BODY_LIMIT, responses=BODY_TOO_LARGE)
 async def query(
     workspace_id: UUID,
-    body: SearchRequest,
+    body: QueryRequest,
+    request: Request,
     owner_id: Owner,
     db: Database,
     response: Response,
-    configured: Resources,
-) -> AnswerResponse:
-    result = await answer_question(
-        db, owner_id, workspace_id, body, configured.clients, configured.generator
-    )
+) -> AnswerResponse | ResearchAnswer:
+    if body.workflow == "research":
+        result = await run_request(
+            request, body, db, owner_id, workspace_id, report=False
+        )
+        assert not isinstance(result, ResearchRunResponse)
+    else:
+        configured = await resources(request, workspace_id, owner_id, db)
+        result = await answer_question(
+            db, owner_id, workspace_id, body, configured.clients, configured.generator
+        )
     response.headers["Cache-Control"] = "no-store"
     return result
 

@@ -155,3 +155,11 @@ class RetrievalSettings(ChromaSettings):
     gemini_api_key: SecretStr = SecretStr("")
     allow_hosted_private_pdfs: bool = False
     allow_hosted_private_qa: bool = False
+
+
+class ResearchSettings(BaseSettings):
+    model_config = DatabaseSettings.model_config
+
+    research_hosted_enabled: bool = False
+    research_model: Annotated[str, Field(pattern=r"^(?:gemini-[a-z0-9.-]+)?$")] = ""
+    gemini_api_key: SecretStr = SecretStr("")

@@ -349,3 +349,75 @@ class DocumentChunk(Base):
     chunker_version: Mapped[str] = mapped_column(String(24))
     section: Mapped[str | None] = mapped_column(Text)
     locator: Mapped[dict] = mapped_column(JSONB)
+
+
+class ResearchRun(Base):
+    __tablename__ = "research_runs"
+    __table_args__ = (
+        CheckConstraint("status = 'completed'", name="ck_research_runs_status"),
+        CheckConstraint(
+            "outcome IN ('complete','partial','insufficient_evidence')",
+            name="ck_research_runs_outcome",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), index=True
+    )
+    query: Mapped[str] = mapped_column(String(1000))
+    authorized_pairs: Mapped[list] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(String(16), server_default="completed")
+    outcome: Mapped[str] = mapped_column(String(24))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    completed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Report(Base):
+    __tablename__ = "reports"
+    __table_args__ = (
+        UniqueConstraint("research_run_id", name="uq_reports_run"),
+        CheckConstraint("schema_version > 0", name="ck_reports_schema_version"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    research_run_id: Mapped[UUID] = mapped_column(
+        ForeignKey("research_runs.id", ondelete="CASCADE")
+    )
+    schema_version: Mapped[int]
+    structured_content: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class ReportCitation(Base):
+    __tablename__ = "citations"
+    __table_args__ = (
+        UniqueConstraint(
+            "report_id", "financial_fact_id", name="uq_citations_report_fact"
+        ),
+        UniqueConstraint("report_id", "chunk_id", name="uq_citations_report_chunk"),
+        CheckConstraint(
+            "(evidence_type = 'fact' AND financial_fact_id IS NOT NULL AND chunk_id IS NULL) "
+            "OR (evidence_type = 'chunk' AND financial_fact_id IS NULL)",
+            name="ck_citations_source",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    report_id: Mapped[UUID] = mapped_column(
+        ForeignKey("reports.id", ondelete="CASCADE"), index=True
+    )
+    evidence_type: Mapped[str] = mapped_column(String(8))
+    financial_fact_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("financial_facts.id", ondelete="RESTRICT")
+    )
+    chunk_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("document_chunks.id", ondelete="SET NULL")
+    )
+    source_snapshot: Mapped[dict] = mapped_column(JSONB)

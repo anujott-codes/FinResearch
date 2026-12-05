@@ -522,3 +522,102 @@ generation model. It returns candidate answers as JSON for manual review.
 The evaluator validates the corpus against the checked-in manifest and
 disables private passage egress. See [the evaluation record](../docs/m4_retrieval_evaluation.md)
 for the dataset, metrics, and run details.
+
+## Run M5 research
+
+From the repository root, start PostgreSQL and apply the M5 migration.
+
+```sh
+docker compose up -d --wait postgres
+uv --directory backend sync --locked
+uv --directory backend run --locked alembic upgrade head
+uv --directory backend run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Exact financial questions need normalized M3 facts and a workspace that
+selects the corresponding company and fiscal year. Growth also needs the
+prior year selected. The local templates accept the company name or ticker,
+a fiscal year such as `FY2024` or `2024`, and one of revenue, net income,
+operating income, total assets, total liabilities, revenue growth, net profit
+margin, operating margin or revenue CAGR. CAGR needs explicit endpoints.
+These templates work with PostgreSQL alone. The API returns exact USD strings
+or percentages rounded to four decimal places and cites the selected SEC
+observation. A missing fact, unsupported FY2021 dependency, or out-of-scope
+dependency appears as a gap.
+
+Hosted planning and SEC excerpt selection are off by default. To enable them
+for a disposable public SEC workspace, start Chroma, publish the six public
+filings through M3, and set these values in the root `.env`. Reuse a Gemini
+Developer API key in `GEMINI_API_KEY`.
+
+```dotenv
+RETRIEVAL_ENABLED=true
+RESEARCH_HOSTED_ENABLED=true
+RESEARCH_MODEL=gemini-3.1-flash-lite
+```
+
+Hosted research sends the question and applicable filters for planning,
+queries for embedding, and bounded excerpts from selected SEC 10-Ks for
+evidence selection. User-entered questions can contain sensitive text.
+Uploaded PDF passages are excluded from M5 under both private PDF settings.
+Gemini usage can be billable. The M4 document Q&A flags and contract remain
+independent. Review the [Gemini API terms](https://aistudio.google.com/docs/terms)
+and [pricing](https://ai.google.dev/gemini-api/docs/pricing) before opting in.
+
+### Try the research routes
+
+Set `workspace_url` and `token` as in the authentication and workspace setup.
+With `workflow` omitted, `/query` continues to run M4 Q&A.
+
+```sh
+for question in \
+  '{"workflow":"research","query":"What was Apple revenue in FY2024?"}' \
+  '{"workflow":"research","query":"Calculate Microsoft FY2024 revenue growth."}' \
+  '{"workflow":"research","query":"What were the key business risks for Microsoft in FY2024?"}'
+do
+  curl -fsS "$workspace_url/query" -H "Authorization: Bearer $token" \
+    -H 'Content-Type: application/json' -d "$question"
+done
+
+curl -fsS -i "$workspace_url/research" -H "Authorization: Bearer $token" \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"Compare Apple and Microsoft revenue growth, profitability and major business risks between FY2022 and FY2024; generate a report with evidence."}'
+```
+
+Comparative research runs synchronously and returns `201` with `run_id`,
+`report_id`, and a report `Location` header after saving. The expected outcome
+for the full historical comparison is partial because FY2022 YoY growth
+requires FY2021. Fetch the saved run and report with a bearer token.
+
+```sh
+api_url=http://127.0.0.1:8000/api/v1
+curl -fsS "$api_url/research/$run_id" -H "Authorization: Bearer $token"
+curl -fsS "$api_url/reports/$report_id" -H "Authorization: Bearer $token"
+```
+
+Saved reports retain the fact observations used at creation. The target and
+input company/year pairs must remain selected, and every cited chunk must
+remain published. Removing a selected pair, deleting the workspace, or
+invalidating cited chunks can make a saved result return `404`. A publish or
+scope change during a request can return `409`. A repeated report POST creates
+a new report. A request that exceeds its deadline returns `503`.
+
+### Verify M5
+
+Use a dedicated asyncpg `TEST_DATABASE_URL` ending in `_test` and disposable
+`TEST_CHROMA_URL`. From `backend/` run:
+
+```sh
+uv run --locked pytest
+uv run --locked pytest -m 'postgres and research'
+uv run --locked pytest -m 'postgres and retrieval'
+uv run --locked pytest -m 'postgres and not minio and not ingestion and not retrieval'
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+```
+
+Run the four examples with the full public corpus for the hosted smoke.
+Verify Apple's FY2024 revenue of `391035000000` USD and Microsoft's FY2024
+revenue growth of `15.6700` percent. Inspect the risk excerpts and source
+locators for relevance and verify that the comparative report can be fetched
+again. Routine tests replace the hosted providers.

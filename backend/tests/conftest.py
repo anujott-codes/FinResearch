@@ -56,3 +56,17 @@ def pdf_bytes() -> bytes:
         f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
     )
     return b"".join(parts)
+
+
+@pytest.fixture
+def chroma_url(auth_env, monkeypatch):
+    value = os.getenv("TEST_CHROMA_URL")
+    if not value:
+        pytest.fail("Set TEST_CHROMA_URL to an isolated Chroma instance")
+    monkeypatch.setenv("CHROMA_URL", value)
+    monkeypatch.setenv("RETRIEVAL_ENABLED", "true")
+    monkeypatch.setenv("DOCUMENT_QA_ENABLED", "true")
+    monkeypatch.setenv("ALLOW_HOSTED_PRIVATE_PDFS", "false")
+    monkeypatch.setenv("ALLOW_HOSTED_PRIVATE_QA", "false")
+    monkeypatch.setenv("INGESTION_ENABLED", "false")
+    return value

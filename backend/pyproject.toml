@@ -12,6 +12,7 @@ dependencies = [
     "email-validator>=2,<3",
     "fastapi>=0.165,<1.0",
     "httpx>=0.28,<1.0",
+    "langgraph==1.2.25",
     "lxml>=6,<7",
     "pdfplumber>=0.11,<0.12",
     "pydantic-settings>=2,<3",
@@ -41,6 +42,7 @@ markers = [
     "minio: requires a dedicated private MinIO test bucket",
     "ingestion: requires the complete disposable ingestion service stack",
     "retrieval: requires disposable PostgreSQL and Chroma services",
+    "research: requires disposable PostgreSQL and optionally Chroma",
 ]
 
 [tool.ruff]

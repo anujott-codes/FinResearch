@@ -1,5 +1,4 @@
 import asyncio
-import os
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from hashlib import sha256
@@ -71,20 +70,6 @@ class TestAnswer:
 class BrokenRanker:
     def rank(self, query, passages):
         return [uuid4() for _ in passages]
-
-
-@pytest.fixture
-def chroma_url(auth_env, monkeypatch):
-    value = os.getenv("TEST_CHROMA_URL")
-    if not value:
-        pytest.fail("Set TEST_CHROMA_URL to an isolated Chroma instance")
-    monkeypatch.setenv("CHROMA_URL", value)
-    monkeypatch.setenv("RETRIEVAL_ENABLED", "true")
-    monkeypatch.setenv("DOCUMENT_QA_ENABLED", "true")
-    monkeypatch.setenv("ALLOW_HOSTED_PRIVATE_PDFS", "false")
-    monkeypatch.setenv("ALLOW_HOSTED_PRIVATE_QA", "false")
-    monkeypatch.setenv("INGESTION_ENABLED", "false")
-    return value
 
 
 async def seed(workspace_id, collection):
@@ -337,9 +322,7 @@ def test_qa_context_egress_controls_and_projection_changes(chroma_url, monkeypat
                     clients=replace(configured.clients, embedder=embedder),
                     generator=answer,
                 )
-                monkeypatch.setitem(
-                    app.dependency_overrides, resources, lambda: configured
-                )
+                monkeypatch.setattr(app.state, "retrieval_resources", configured)
                 query = f"{base}/query"
                 req = {"query": "risk", "mode": "dense"}
                 private_req = {**req, "filters": {"document_type": "uploaded_pdf"}}

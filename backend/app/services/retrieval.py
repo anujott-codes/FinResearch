@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from urllib.parse import quote, urldefrag
@@ -261,6 +261,8 @@ async def rank_passages(
     *,
     for_answer: bool = False,
     query_vector: list[float] | None = None,
+    eligible: Callable[[Passage], bool] | None = None,
+    before_embedding: Callable[[], Awaitable[None]] | None = None,
 ) -> RankedPassages:
     projection = await read_projection(db, owner_id, workspace_id)
     settings = clients.settings
@@ -277,6 +279,7 @@ async def rank_passages(
         row.passage.evidence_id: row
         for row in rows
         if _matches(row.passage, request.filters, allow_private)
+        and (eligible is None or eligible(row.passage))
     }
     if not candidates:
         return RankedPassages(projection, mode, [])
@@ -297,6 +300,8 @@ async def rank_passages(
             clients.embedder.identity,
             clients.embedder.dimensions,
         )
+        if query_vector is None and before_embedding is not None:
+            await before_embedding()
         vector = (
             query_vector
             if query_vector is not None
