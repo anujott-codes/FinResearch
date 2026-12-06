@@ -4,14 +4,24 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from pydantic import TypeAdapter
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Company, FinancialFact, Workspace, WorkspaceCompany
+from app.core.telemetry import phase
+from app.db.models import (
+    Company,
+    FinancialFact,
+    FinancialRevision,
+    Workspace,
+    WorkspaceCompany,
+)
 from app.schemas.research import FactCitation, GapCode, Metric
 from app.schemas.workspaces import Ticker
+from app.services.cache import Cache, cache_key
 from app.services.financial_facts import CONCEPTS, annual_period, preferred_facts
 from app.services.research_errors import ResearchUnavailable
+from app.services.retrieval_errors import CorpusChanged
 
 
 @dataclass(frozen=True, order=True)
@@ -133,4 +143,90 @@ async def get_financial_metrics(
             filed_date=fact.filed_date,
             url=urls[fact.id],
         )
+    return result
+
+
+FACT_PAYLOAD = TypeAdapter(
+    tuple[list[tuple[FactKey, FactCitation]], list[tuple[FactKey, GapCode]]]
+)
+
+
+async def lookup_facts(
+    db: AsyncSession,
+    owner_id: UUID,
+    workspace_id: UUID,
+    keys: set[FactKey],
+    expected_pairs: frozenset,
+    cache: Cache | None,
+) -> FactResults:
+    if cache is None or not keys:
+        with phase("financial_lookup"):
+            return await get_financial_metrics(db, owner_id, workspace_id, keys)
+
+    async def scope_revision():
+        rows = (
+            await db.execute(
+                select(
+                    Company.ticker,
+                    WorkspaceCompany.fiscal_year,
+                    select(FinancialRevision.revision)
+                    .where(FinancialRevision.id == 1)
+                    .scalar_subquery(),
+                )
+                .select_from(Workspace)
+                .outerjoin(
+                    WorkspaceCompany, WorkspaceCompany.workspace_id == Workspace.id
+                )
+                .outerjoin(Company, Company.id == WorkspaceCompany.company_id)
+                .where(
+                    Workspace.id == workspace_id,
+                    Workspace.owner_id == owner_id,
+                    Workspace.deletion_started_at.is_(None),
+                )
+            )
+        ).all()
+        if (
+            not rows
+            or frozenset((row.ticker, row.fiscal_year) for row in rows if row.ticker)
+            != expected_pairs
+        ):
+            raise CorpusChanged
+        return rows[0][2]
+
+    revision = await scope_revision()
+    key = cache_key(
+        "facts",
+        owner_id,
+        workspace_id,
+        sorted(expected_pairs),
+        [(item.ticker, item.year, item.metric) for item in sorted(keys)],
+        revision,
+    )
+    payload = await cache.get(key, FACT_PAYLOAD)
+    if payload is not None:
+        facts, gaps = map(dict, payload)
+        if (
+            set(facts) | set(gaps) == keys
+            and not set(facts) & set(gaps)
+            and all(
+                (fact.ticker, fact.fiscal_year, fact.metric)
+                == (item.ticker, item.year, item.metric)
+                for item, fact in facts.items()
+            )
+            and revision == await scope_revision()
+        ):
+            return FactResults(facts, gaps)
+    with phase("financial_lookup"):
+        result = await get_financial_metrics(db, owner_id, workspace_id, keys)
+    if revision == await scope_revision():
+        await cache.put(
+            key,
+            FACT_PAYLOAD,
+            (list(result.facts.items()), list(result.gaps.items())),
+            3600,
+        )
+    else:
+        with phase("financial_lookup"):
+            result = await get_financial_metrics(db, owner_id, workspace_id, keys)
+        await scope_revision()
     return result

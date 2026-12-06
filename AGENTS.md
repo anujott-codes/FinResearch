@@ -360,4 +360,4 @@ Next.js auth/workspace/document/research UI, charts and citations, saved reports
 
 ## 14. Current work
 
-M1 through M5 are complete. The milestone specifications and M5 verification report are in `specs/`. Setup and recovery instructions are in `backend/README.md`, and measured retrieval results are in `docs/m4_retrieval_evaluation.md`. M5 provides synchronous research and saved reports. M6 background research and SSE start when explicitly requested.
+M1 through M6 are complete. The milestone specifications and verification reports are in `specs/`. Setup and recovery instructions are in `backend/README.md`. Measured retrieval and production engineering results are in `docs/m4_retrieval_evaluation.md` and `docs/m6_performance.md`. Comparative research uses durable Celery runs and bearer SSE as described in [ADR 0004](docs/adr/0004-background-research-and-streaming.md). M7 starts when explicitly requested.

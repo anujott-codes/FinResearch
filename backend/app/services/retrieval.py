@@ -5,15 +5,17 @@ from urllib.parse import quote, urldefrag
 from uuid import UUID
 
 import httpx
+from pydantic import TypeAdapter
 from sqlalchemy import select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.answers import AnswerGenerator, GeminiAnswerGenerator
 from app.ai.embeddings import GeminiEmbedder, QueryEmbedder, check_vectors
 from app.ai.indexing import ChromaIndex
-from app.ai.reranking import FlashRankReranker, Reranker
+from app.ai.reranking import RERANK_MODEL, FlashRankReranker, Reranker
 from app.ai.retrieval import CANDIDATES, MAX_CHUNKS, RankingRuntime, bm25, fuse
 from app.core.config import RetrievalSettings
+from app.core.telemetry import phase
 from app.db.models import Company, Document, DocumentChunk, Workspace
 from app.schemas.retrieval import (
     CanonicalPassage,
@@ -24,6 +26,7 @@ from app.schemas.retrieval import (
     SearchRequest,
     SearchResponse,
 )
+from app.services.cache import Cache, cache_key
 from app.services.ingestion_errors import IngestionError
 from app.services.ingestion_jobs import published_document
 from app.services.retrieval_errors import (
@@ -49,6 +52,7 @@ class RetrievalClients:
     index: ChromaIndex
     runtime: RankingRuntime
     reranker: Reranker
+    cache: Cache | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +64,7 @@ class RetrievalResources:
 @asynccontextmanager
 async def retrieval_resources(
     settings: RetrievalSettings,
+    cache: Cache | None = None,
 ) -> AsyncIterator[RetrievalResources]:
     async with httpx.AsyncClient(timeout=10, trust_env=False) as http:
         key = settings.gemini_api_key.get_secret_value()
@@ -70,6 +75,7 @@ async def retrieval_resources(
                 index=ChromaIndex(http, settings.chroma_url),
                 runtime=RankingRuntime(),
                 reranker=FlashRankReranker(settings.retrieval_reranker_cache_dir),
+                cache=cache,
             ),
             GeminiAnswerGenerator(http, key, settings.document_qa_model),
         )
@@ -252,6 +258,10 @@ async def _rows(
         return current, rows
 
 
+VECTOR_PAYLOAD = TypeAdapter(list[float])
+RANK_PAYLOAD = TypeAdapter(list[UUID])
+
+
 async def rank_passages(
     db: AsyncSession,
     owner_id: UUID,
@@ -288,6 +298,50 @@ async def rank_passages(
         or projection.identity != clients.embedder.identity
     ):
         raise RetrievalUnavailable
+    cache = clients.cache if query_vector is None else None
+    vector_key = rank_key = None
+    if cache is not None:
+        vector_key = cache_key(
+            "vector",
+            owner_id,
+            workspace_id,
+            projection.version,
+            projection.identity,
+            projection.collection_id,
+            clients.embedder.identity,
+            clients.embedder.dimensions,
+            clients.embedder.query_version,
+            request.query,
+        )
+        filters = request.filters.model_dump(mode="json")
+        for name in ("companies", "fiscal_years"):
+            if filters[name]:
+                filters[name] = sorted(filters[name])
+        rank_key = cache_key(
+            "rank",
+            vector_key,
+            filters,
+            mode,
+            request.top_k,
+            CANDIDATES,
+            RERANK_MODEL if mode == "reranked" else None,
+            type(clients.reranker).__qualname__,
+            settings.retrieval_reranker_cache_dir,
+            sorted((str(chunk), row.content_hash) for chunk, row in candidates.items()),
+        )
+        if before_embedding is not None:
+            await before_embedding()
+        ranked_ids = await cache.get(rank_key, RANK_PAYLOAD)
+        if (
+            ranked_ids is not None
+            and len(ranked_ids) <= request.top_k
+            and len(ranked_ids) == len(set(ranked_ids))
+            and set(ranked_ids) <= candidates.keys()
+        ):
+            await check_projection(db, owner_id, workspace_id, projection)
+            return RankedPassages(
+                projection, mode, [candidates[chunk] for chunk in ranked_ids]
+            )
     # A failed adapter call may coincide with a reset or deletion.
     try:
         if mode != "dense":
@@ -302,17 +356,29 @@ async def rank_passages(
         )
         if query_vector is None and before_embedding is not None:
             await before_embedding()
-        vector = (
-            query_vector
-            if query_vector is not None
-            else await clients.embedder.embed_query(request.query)
-        )
+        vector = query_vector
+        if vector_key is not None:
+            vector = await cache.get(vector_key, VECTOR_PAYLOAD)
+            if vector is not None:
+                try:
+                    check_vectors([vector], 1, clients.embedder.dimensions)
+                    if not any(vector):
+                        vector = None
+                except IngestionError:
+                    vector = None
+        computed = vector is None
+        if computed:
+            with phase("embed_query"):
+                vector = await clients.embedder.embed_query(request.query)
         check_vectors([vector], 1, clients.embedder.dimensions)
         if not any(vector):
             raise RetrievalUnavailable
-        dense = await clients.index.query(
-            projection.collection_id, vector, set(candidates), CANDIDATES
-        )
+        if computed and vector_key is not None:
+            await cache.put(vector_key, VECTOR_PAYLOAD, vector, 86_400)
+        with phase("rank_documents"):
+            dense = await clients.index.query(
+                projection.collection_id, vector, set(candidates), CANDIDATES
+            )
         ranked = dense
         if mode != "dense":
             ranked = fuse(
@@ -332,9 +398,11 @@ async def rank_passages(
     except (IngestionError, RetrievalUnavailable, OverflowError):
         await check_projection(db, owner_id, workspace_id, projection)
         raise RetrievalUnavailable from None
-    return RankedPassages(
-        projection, mode, [candidates[chunk] for chunk in ranked[: request.top_k]]
-    )
+    ranked = ranked[: request.top_k]
+    if rank_key is not None:
+        await check_projection(db, owner_id, workspace_id, projection)
+        await cache.put(rank_key, RANK_PAYLOAD, ranked, 1800)
+    return RankedPassages(projection, mode, [candidates[chunk] for chunk in ranked])
 
 
 async def search_documents(

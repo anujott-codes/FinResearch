@@ -20,7 +20,7 @@ From `backend/`:
 ```sh
 uv sync --locked
 uv run --locked alembic upgrade head
-uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000
+uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
 `GET /health` returns `{"status":"ok"}` and reports process liveness.
@@ -254,7 +254,7 @@ Run the API as above and start the ingestion worker in a dedicated terminal
 from the root.
 
 ```sh
-uv --directory backend run --locked celery -A app.workers.celery_app worker --concurrency=1
+uv --directory backend run --locked celery -A app.workers.celery_app worker -Q finresearch_ingestion --concurrency=1
 ```
 
 ### Ingestion limits
@@ -584,10 +584,10 @@ curl -fsS -i "$workspace_url/research" -H "Authorization: Bearer $token" \
   -d '{"query":"Compare Apple and Microsoft revenue growth, profitability and major business risks between FY2022 and FY2024; generate a report with evidence."}'
 ```
 
-Comparative research runs synchronously and returns `201` with `run_id`,
-`report_id`, and a report `Location` header after saving. The expected outcome
-for the full historical comparison is partial because FY2022 YoY growth
-requires FY2021. Fetch the saved run and report with a bearer token.
+Comparative research requires the background services described below. Submission
+returns `202` with a run status `Location`. The expected outcome for the full
+historical comparison is partial because FY2022 YoY growth requires FY2021.
+Read the status until it provides the completed `report_id`, then fetch the saved report.
 
 ```sh
 api_url=http://127.0.0.1:8000/api/v1
@@ -599,8 +599,9 @@ Saved reports retain the fact observations used at creation. The target and
 input company/year pairs must remain selected, and every cited chunk must
 remain published. Removing a selected pair, deleting the workspace, or
 invalidating cited chunks can make a saved result return `404`. A publish or
-scope change during a request can return `409`. A repeated report POST creates
-a new report. A request that exceeds its deadline returns `503`.
+scope change during an interactive request can return `409`. A background run records
+its terminal failure in the status response. Use an idempotency key when
+retrying a submission after a connection failure.
 
 ### Verify M5
 
@@ -621,3 +622,104 @@ Verify Apple's FY2024 revenue of `391035000000` USD and Microsoft's FY2024
 revenue growth of `15.6700` percent. Inspect the risk excerpts and source
 locators for relevance and verify that the comparative report can be fetched
 again. Routine tests replace the hosted providers.
+
+## Run M6 background research
+
+From the repository root, start PostgreSQL and Redis. Add Chroma when serving
+filing searches or document Q&A. Apply the migration before starting the API
+and workers. MinIO is only needed for storage and ingestion workflows.
+
+```sh
+docker compose up -d --wait postgres redis chroma
+uv --directory backend sync --locked
+uv --directory backend run --locked alembic upgrade head
+uv --directory backend run --locked celery -A app.workers.celery_app worker -Q finresearch_research --concurrency=1
+```
+
+In a separate terminal, supervise the reconciler.
+
+```sh
+uv --directory backend run --locked python -m app.workers.research_reconcile --watch
+```
+
+Set `RESEARCH_BACKGROUND_ENABLED=true` before starting the API. For ordinary
+comparative questions, configure hosted planning in the worker using the M5
+settings above. The verification suite uses a local deterministic planner. Enable
+`M6_CACHE_ENABLED` and `M6_RATE_LIMITS_ENABLED` to exercise local cache and
+admission controls. Production enforces limits even when the local opt-in flag
+is false. For direct development traffic run Uvicorn with `--no-proxy-headers`.
+Behind a reverse proxy, restrict Uvicorn's forwarded-IP allowlist to the proxy
+and configure the proxy to replace untrusted forwarding headers.
+
+Submit with an optional `Idempotency-Key` to recover a run ID after a lost
+response. The `Location` header now points at the run, and GET status includes
+a report ID after completion. The status endpoint also works during progress
+Redis outages.
+
+```sh
+curl -fsS -i "$workspace_url/research" \
+  -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: compare-fy22-fy24-01' \
+  -d '{"query":"Compare Apple and Microsoft revenue growth, profitability and major business risks between FY2022 and FY2024; generate a report with evidence."}'
+
+curl -fsSN "$api_url/research/$run_id/events" -H "Authorization: Bearer $token"
+curl -fsS "$api_url/research/$run_id" -H "Authorization: Bearer $token"
+curl -fsS "$api_url/reports/$report_id" -H "Authorization: Bearer $token"
+
+curl -fsSN "$workspace_url/query" \
+  -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  -H 'Accept: text/event-stream' -d '{"query":"What are the major business risks?"}'
+```
+
+A browser client can use bearer-authenticated `fetch` and parse event frames.
+Reconnecting to a report stream sends current durable state. Intermediate
+progress is best effort. A document-Q&A result arrives as one validated event.
+When a token expires, refresh it and open a new connection with the new token.
+
+| Failure | Behavior and recovery |
+|---|---|
+| Broker publication fails after commit | The submitted run stays queued. Restore the broker and let the reconciler publish it. Run the same reconcile command without `--watch` for a one-shot scan. |
+| Worker exits mid-attempt | Recovery starts after the lease expires. The next attempt uses a new generation and stale deliveries cannot commit. |
+| Redis Pub/Sub fails | Status polling in the stream and ordinary GETs continue. |
+| Cache Redis fails | Reads use canonical lookups and retrieval. Existing scope and citation guards apply. |
+| Enabled limiter Redis fails | Protected admission routes return `503`. Status and report GETs continue. Clearing limiter keys resets quotas. |
+
+Local defaults put broker, SEC cache, M6 cache and M6 control keys in Redis
+databases 0 through 3 respectively. Use a separate non-evicting broker/control
+service and evictable cache service in deployment. For metadata-only Langfuse
+tracing, install `uv sync --locked --extra observability` from `backend/` and
+set the three `M6_TRACE_*` connection values plus `M6_TRACE_ENABLED=true`.
+Structured local logs are available independently of Langfuse.
+
+Downgrading to M5 preserves completed runs and reports and removes queued,
+running and failed M6 rows. Stop admissions, research workers and the
+reconciler before downgrade. Back up the database if retaining those rows matters.
+
+### Verify and measure M6
+
+Use a dedicated PostgreSQL database ending in `_test`, disposable Chroma,
+and `TEST_M6_REDIS_URL` pointing to a disposable Redis database from 10 to 13.
+The following two logical databases are used for test control and cache data.
+Run from `backend/`.
+
+```sh
+uv sync --locked --extra observability
+uv run --locked --extra observability pytest -m 'postgres and m6'
+M6_MEASUREMENT_OUTPUT=/private/tmp/finresearch_m6_measurement.json \
+  uv run --locked pytest -m 'postgres and m6' tests/test_m6_measurement.py
+```
+
+The fixture benchmark provisions the workspace and uses deterministic providers.
+For a running service with an existing workspace and seeded evidence, set
+`M6_MEASUREMENT_TOKEN` and run the CLI below. Pass the API and worker log paths
+with repeated `--log` options for counters and durable timing. For comparisons,
+hold workspace, corpus and workload constant while changing cache settings.
+Enable admission quotas during operational testing and disable them only in a
+local isolated measurement when measuring above the configured rate.
+
+```sh
+uv run --locked python -m app.ai.m6_measurement --workload reads \
+  --workspace "$workspace_id" --samples 30 --log "$api_log"
+uv run --locked python -m app.ai.m6_measurement --workload reports \
+  --workspace "$workspace_id" --samples 12 --concurrency 4 --log "$worker_log"
+```

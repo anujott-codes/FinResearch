@@ -48,3 +48,61 @@ def test_seeded_m4_data_survives_research_downgrade_and_upgrade(auth_env):
         command.upgrade(config, "head")
     command.check(config)
     asyncio.run(check(workspace, chunk))
+
+
+def test_completed_m5_run_and_report_survive_m6_round_trip(auth_env):
+    from sqlalchemy import text
+
+    config = Config("alembic.ini")
+    prior = "0005_research_reports"
+    run_id, report_id = uuid4(), uuid4()
+
+    async def seed():
+        async with api_client() as client:
+            _, owner = await register(client)
+            workspace, _ = await provision(client, owner)
+            async with app.state.session_factory() as db, db.begin():
+                await db.execute(
+                    text(
+                        "INSERT INTO research_runs (id, workspace_id, query, authorized_pairs, outcome) "
+                        "VALUES (:id, :workspace, 'Historical report', '[]', 'insufficient_evidence')"
+                    ),
+                    {"id": run_id, "workspace": workspace},
+                )
+                await db.execute(
+                    text(
+                        "INSERT INTO reports (id, research_run_id, schema_version, structured_content) "
+                        'VALUES (:id, :run, 1, \'{"title":"Historical report","sections":[],"targets":[],'
+                        '"facts":[],"calculations":[],"comparison":[],"chart_series":[],"excerpts":[],"gaps":[]}\')'
+                    ),
+                    {"id": report_id, "run": run_id},
+                )
+            return owner
+
+    async def read(owner):
+        async with api_client() as client, app.state.session_factory() as db:
+            row = (
+                await db.execute(
+                    text(
+                        "SELECT status, attempts, completed_at, finished_at FROM research_runs WHERE id = :id"
+                    ),
+                    {"id": run_id},
+                )
+            ).one()
+            assert (row.status, row.attempts) == ("completed", 0)
+            assert row.completed_at == row.finished_at
+            stored = await client.get(f"/api/v1/reports/{report_id}", headers=owner)
+            assert stored.status_code == 200
+            assert stored.json()["run_id"] == str(run_id)
+            return stored.json()
+
+    try:
+        command.downgrade(config, prior)
+        owner = asyncio.run(seed())
+        command.upgrade(config, "head")
+        first = asyncio.run(read(owner))
+        command.downgrade(config, prior)
+    finally:
+        command.upgrade(config, "head")
+    command.check(config)
+    assert asyncio.run(read(owner)) == first

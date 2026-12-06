@@ -2,7 +2,7 @@ from celery import Celery
 
 from app.core.config import IngestionSettings
 
-app = Celery("finresearch", include=["app.workers.tasks"])
+app = Celery("finresearch", include=["app.workers.tasks", "app.workers.research_tasks"])
 settings = IngestionSettings()
 app.conf.update(
     broker_url=settings.ingestion_broker_url.get_secret_value(),
@@ -14,6 +14,7 @@ app.conf.update(
         "socket_timeout": 2,
         "retry_on_timeout": False,
     },
+    task_routes={"finresearch.research": {"queue": "finresearch_research"}},
     task_default_queue="finresearch_ingestion",
     task_serializer="json",
     accept_content=["json"],

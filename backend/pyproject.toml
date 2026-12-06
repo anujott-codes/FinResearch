@@ -23,6 +23,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+observability = ["langfuse==5.3.0"]
 reranking = [
     "flashrank==0.2.10",
 ]
@@ -42,6 +43,7 @@ markers = [
     "minio: requires a dedicated private MinIO test bucket",
     "ingestion: requires the complete disposable ingestion service stack",
     "retrieval: requires disposable PostgreSQL and Chroma services",
+    "m6: requires disposable PostgreSQL, Redis and optionally Chroma",
     "research: requires disposable PostgreSQL and optionally Chroma",
 ]
 

@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,7 +73,10 @@ async def answer_question(
     request: SearchRequest,
     clients: RetrievalClients,
     generator: AnswerGenerator,
+    progress: Callable[[str], Awaitable[None]] | None = None,
 ) -> AnswerResponse:
+    if progress is not None:
+        await progress("retrieving")
     result = await rank_passages(
         db, owner_id, workspace_id, request, clients, for_answer=True
     )
@@ -80,6 +84,8 @@ async def answer_question(
     output = GeneratedAnswer(status="insufficient_evidence", statements=[])
     try:
         if context:
+            if progress is not None:
+                await progress("generating")
             await check_projection(db, owner_id, workspace_id, result.projection)
             count = await generator.count(request.query, context)
             if count > INPUT_TOKENS:
@@ -92,6 +98,8 @@ async def answer_question(
             if context and count <= INPUT_TOKENS:
                 await check_projection(db, owner_id, workspace_id, result.projection)
                 output = await generator.generate(request.query, context)
+        if progress is not None:
+            await progress("verifying")
         citations = validate_answer(output, context, result.passages)
     except RetrievalUnavailable:
         await check_projection(db, owner_id, workspace_id, result.projection)

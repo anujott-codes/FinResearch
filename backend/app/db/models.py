@@ -351,13 +351,49 @@ class DocumentChunk(Base):
     locator: Mapped[dict] = mapped_column(JSONB)
 
 
+class FinancialRevision(Base):
+    __tablename__ = "financial_revision"
+    __table_args__ = (
+        CheckConstraint("id = 1 AND revision >= 0", name="ck_financial_revision"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    revision: Mapped[int]
+
+
 class ResearchRun(Base):
     __tablename__ = "research_runs"
     __table_args__ = (
-        CheckConstraint("status = 'completed'", name="ck_research_runs_status"),
         CheckConstraint(
-            "outcome IN ('complete','partial','insufficient_evidence')",
+            "status IN ('queued','running','completed','failed')",
+            name="ck_research_runs_status",
+        ),
+        CheckConstraint(
+            "(status = 'completed' AND outcome IS NOT NULL AND completed_at IS NOT NULL "
+            "AND outcome IN ('complete','partial','insufficient_evidence')) OR "
+            "(status <> 'completed' AND outcome IS NULL AND completed_at IS NULL)",
             name="ck_research_runs_outcome",
+        ),
+        CheckConstraint(
+            "attempts >= 0 AND generation >= 0 AND "
+            "(status = 'running') = (lease_until IS NOT NULL) AND "
+            "(status = 'failed') = (error_code IS NOT NULL) AND "
+            "(status IN ('completed','failed')) = (finished_at IS NOT NULL) AND "
+            "(status = 'queued') = (next_attempt_at IS NOT NULL)",
+            name="ck_research_runs_lifecycle",
+        ),
+        Index(
+            "uq_research_runs_key", "workspace_id", "idempotency_digest", unique=True
+        ),
+        Index(
+            "ix_research_runs_due",
+            "next_attempt_at",
+            postgresql_where=text("status = 'queued'"),
+        ),
+        Index(
+            "ix_research_runs_lease",
+            "lease_until",
+            postgresql_where=text("status = 'running'"),
         ),
     )
 
@@ -367,14 +403,25 @@ class ResearchRun(Base):
     )
     query: Mapped[str] = mapped_column(String(1000))
     authorized_pairs: Mapped[list] = mapped_column(JSONB)
-    status: Mapped[str] = mapped_column(String(16), server_default="completed")
-    outcome: Mapped[str] = mapped_column(String(24))
+    admitted_pairs: Mapped[list | None] = mapped_column(JSONB(none_as_null=True))
+    request_envelope: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    request_digest: Mapped[str | None] = mapped_column(String(64))
+    idempotency_digest: Mapped[str | None] = mapped_column(String(64))
+    admission_request_id: Mapped[UUID | None]
+    status: Mapped[str] = mapped_column(String(16))
+    outcome: Mapped[str | None] = mapped_column(String(24))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    generation: Mapped[int] = mapped_column(server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    completed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Report(Base):

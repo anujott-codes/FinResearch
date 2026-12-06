@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -30,12 +31,14 @@ from app.db.models import (
     Document,
     DocumentChunk,
     FinancialFact,
+    Report,
     ResearchRun,
     Workspace,
 )
 from app.main import app
-from app.services import research
+from app.services import research_runs
 from app.services.financial_facts import normalize, persist_facts
+from app.workers import research_tasks
 
 pytestmark = [pytest.mark.postgres, pytest.mark.research]
 
@@ -237,6 +240,23 @@ def test_postgres_only_m5_financials(auth_env, monkeypatch):
 
 @pytest.mark.retrieval
 def test_public_research_report_and_saved_visibility(chroma_url, monkeypatch):
+    monkeypatch.setenv("RESEARCH_BACKGROUND_ENABLED", "true")
+
+    @asynccontextmanager
+    async def fixture_resources(settings):
+        yield (
+            app.state.retrieval_resources,
+            app.state.research_model,
+            app.state.control,
+            None,
+        )
+
+    async def deliver(db, delivery):
+        await research_tasks.execute(delivery)
+
+    monkeypatch.setattr(research_tasks, "worker_resources", fixture_resources)
+    monkeypatch.setattr("app.api.research.dispatch", deliver)
+
     async def run():
         async with api_client() as client, httpx.AsyncClient(timeout=5) as http:
             _, owner = await register(client)
@@ -274,14 +294,22 @@ def test_public_research_report_and_saved_visibility(chroma_url, monkeypatch):
                 assert query.json()["kind"] == "qualitative"
                 assert all("private" not in str(payload) for payload in model.sent)
                 options = {"query": COMPARISON, "mode": "dense"}
-                response = await client.post(
-                    f"{base}/research", headers=owner, json=options
-                )
-                assert response.status_code == 201, response.text
-                body = response.json()
-                report_url = response.headers["location"]
-                run_url = f"/api/v1/research/{body['run_id']}"
-                assert (await client.get(run_url, headers=owner)).json() == body
+
+                async def submit(payload=options):
+                    response = await client.post(
+                        f"{base}/research", headers=owner, json=payload
+                    )
+                    assert response.status_code == 202, response.text
+                    assert response.json()["status"] == "queued"
+                    status = await client.get(
+                        response.headers["location"], headers=owner
+                    )
+                    assert status.status_code == 200
+                    return response.headers["location"], status.json()
+
+                run_url, body = await submit()
+                assert body["status"] == "completed", body
+                report_url = f"/api/v1/reports/{body['report_id']}"
                 saved = await client.get(report_url, headers=owner)
                 assert saved.status_code == 200, saved.text
                 saved_body = saved.json()
@@ -305,19 +333,11 @@ def test_public_research_report_and_saved_visibility(chroma_url, monkeypatch):
                 assert (await client.get(run_url, headers=foreign)).status_code == 404
 
                 model.wrong = True
-                rejected = await client.post(
-                    f"{base}/research", headers=owner, json=options
-                )
-                assert rejected.status_code == 503, rejected.text
-                async with app.state.session_factory() as db:
-                    count = await db.scalar(
-                        select(func.count())
-                        .select_from(ResearchRun)
-                        .where(ResearchRun.workspace_id == workspace)
-                    )
-                    assert count == 1
+                _, rejected = await submit()
+                assert rejected["status"] == "failed", rejected
+                assert rejected["error"] == {"code": "invalid_research_output"}
                 model.wrong = False
-                save = research.insert_report
+                save = research_runs.insert_report
 
                 async def failed_save(*args, **kwargs):
                     await save(*args, **kwargs)
@@ -326,29 +346,25 @@ def test_public_research_report_and_saved_visibility(chroma_url, monkeypatch):
                     )
 
                 with monkeypatch.context() as patch:
-                    patch.setattr(research, "insert_report", failed_save)
-                    failure = await client.post(
-                        f"{base}/research", headers=owner, json=options
-                    )
-                    assert failure.status_code == 503
-                    assert "sensitive database data" not in failure.text
+                    patch.setattr(research_runs, "insert_report", failed_save)
+                    _, failure = await submit()
+                    assert failure["status"] == "queued"
+                    assert failure["attempts"] == 1
+                    assert "sensitive database data" not in str(failure)
                 async with app.state.session_factory() as db:
                     assert (
                         await db.scalar(
                             select(func.count())
-                            .select_from(ResearchRun)
-                            .where(
-                                ResearchRun.workspace_id == workspace,
-                            )
+                            .select_from(Report)
+                            .join(ResearchRun)
+                            .where(ResearchRun.workspace_id == workspace)
                         )
                         == 1
                     )
-                repeat = await client.post(
-                    f"{base}/research", headers=owner, json=options
-                )
+                _, repeat = await submit()
                 assert (
-                    repeat.status_code == 201
-                    and repeat.json()["report_id"] != body["report_id"]
+                    repeat["status"] == "completed"
+                    and repeat["report_id"] != body["report_id"]
                 )
 
                 select_excerpts = model.select
@@ -362,10 +378,8 @@ def test_public_research_report_and_saved_visibility(chroma_url, monkeypatch):
 
                 with monkeypatch.context() as patch:
                     patch.setattr(model, "select", change_projection)
-                    changed = await client.post(
-                        f"{base}/research", headers=owner, json=options
-                    )
-                    assert changed.status_code == 409
+                    _, changed = await submit()
+                    assert changed["status"] == "queued" and changed["attempts"] == 1
 
                 cited = next(c for c in saved_body["citations"] if c["kind"] == "chunk")
                 cited_chunk = UUID(cited["chunk_id"])
@@ -385,10 +399,10 @@ def test_public_research_report_and_saved_visibility(chroma_url, monkeypatch):
                 try:
                     with monkeypatch.context() as patch:
                         patch.setattr(model, "select", alter_excerpt)
-                        changed = await client.post(
-                            f"{base}/research", headers=owner, json=options
+                        _, changed = await submit()
+                        assert (
+                            changed["status"] == "queued" and changed["attempts"] == 1
                         )
-                        assert changed.status_code == 409
                 finally:
                     if original_text is not None:
                         async with app.state.session_factory() as db, db.begin():
@@ -437,10 +451,10 @@ def test_public_research_report_and_saved_visibility(chroma_url, monkeypatch):
                 try:
                     with monkeypatch.context() as patch:
                         patch.setattr(model, "select", change_fact)
-                        changed = await client.post(
-                            f"{base}/research", headers=owner, json=options
+                        _, changed = await submit()
+                        assert (
+                            changed["status"] == "queued" and changed["attempts"] == 1
                         )
-                        assert changed.status_code == 409
                     historical = await client.get(report_url, headers=owner)
                     assert historical.json() == saved_body
                 finally:
@@ -484,14 +498,12 @@ def test_public_research_report_and_saved_visibility(chroma_url, monkeypatch):
                     assert redirected.status_code == 422
                     assert redirected.json()["detail"]["code"] == "use_research"
                     assert len(model.sent) == dispatched
-                    mixed = await client.post(
-                        f"{base}/research",
-                        headers=owner,
-                        json={"query": MIXED_QUESTION},
-                    )
-                    assert mixed.status_code == 201, mixed.text
+                    _, mixed = await submit({"query": MIXED_QUESTION})
+                    assert mixed["status"] == "completed", mixed
                     mixed_report = (
-                        await client.get(mixed.headers["location"], headers=owner)
+                        await client.get(
+                            f"/api/v1/reports/{mixed['report_id']}", headers=owner
+                        )
                     ).json()["report"]
                     assert [target["metric"] for target in mixed_report["targets"]] == [
                         "revenue",

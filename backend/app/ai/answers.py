@@ -5,6 +5,7 @@ from uuid import UUID
 
 import httpx
 
+from app.core.telemetry import phase, usage
 from app.schemas.retrieval import GeneratedAnswer
 from app.services.retrieval_errors import RetrievalUnavailable
 
@@ -70,17 +71,26 @@ class GeminiAnswerGenerator:
     async def _post(self, operation: str, payload: dict) -> dict:
         if not self.key.strip() or not self.model:
             raise RetrievalUnavailable
+        phase_name = f"document_model_{operation}"
         try:
-            response = await self.http.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:{operation}",
-                headers={"x-goog-api-key": self.key},
-                json=payload,
-            )
-            response.raise_for_status()
-            body = response.json()
-            if not isinstance(body, dict):
-                raise RetrievalUnavailable
-            return body
+            with phase(phase_name) as observation:
+                response = await self.http.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:{operation}",
+                    headers={"x-goog-api-key": self.key},
+                    json=payload,
+                )
+                response.raise_for_status()
+                body = response.json()
+                if not isinstance(body, dict):
+                    raise RetrievalUnavailable
+                usage(
+                    phase_name,
+                    self.model,
+                    body,
+                    observation,
+                    count_only=operation == "countTokens",
+                )
+                return body
         except (httpx.HTTPError, ValueError) as exc:
             raise RetrievalUnavailable from exc
 

@@ -166,7 +166,8 @@ async def insert_report(
     state: ResearchState,
     content: ReportContent,
     citations: list[Citation],
-    started: datetime,
+    run: ResearchRun,
+    completed: datetime,
 ) -> ResearchRunResponse:
     wanted = {(target.ticker, target.year) for target in state["targets"]}
     wanted.update(
@@ -175,16 +176,11 @@ async def insert_report(
         if (target.ticker, target.year) in context.scope.pairs
         for key in fact_keys(target)
     )
-    run = ResearchRun(
-        id=uuid4(),
-        workspace_id=context.scope.workspace_id,
-        query=state["request"].query,
-        outcome=state["outcome"],
-        authorized_pairs=[list(pair) for pair in sorted(wanted & context.scope.pairs)],
-        created_at=started,
-    )
-    db.add(run)
-    await db.flush()
+    run.authorized_pairs = [list(pair) for pair in sorted(wanted & context.scope.pairs)]
+    run.outcome = state["outcome"]
+    run.status = "completed"
+    run.completed_at = run.finished_at = completed
+    run.lease_until = None
     report = Report(
         id=uuid4(),
         research_run_id=run.id,

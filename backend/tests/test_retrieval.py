@@ -228,6 +228,16 @@ def test_retrieval_body_limit_applies_before_dependencies(route, monkeypatch):
         (resources, configured),
     ):
         monkeypatch.setitem(app.dependency_overrides, dependency, replacement)
+    from app.api.auth import get_access_claims
+
+    async def scope(*args, **kwargs):
+        return None
+
+    monkeypatch.setitem(
+        app.dependency_overrides, get_access_claims, lambda: (uuid4(), 0)
+    )
+    monkeypatch.setattr("app.api.retrieval.read_projection", scope)
+    monkeypatch.setattr("app.api.retrieval.owner_limit", scope)
     monkeypatch.setattr("app.api.retrieval.search_documents", search)
     monkeypatch.setattr("app.api.retrieval.answer_question", ask)
 

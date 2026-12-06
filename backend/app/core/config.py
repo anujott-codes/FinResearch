@@ -163,3 +163,28 @@ class ResearchSettings(BaseSettings):
     research_hosted_enabled: bool = False
     research_model: Annotated[str, Field(pattern=r"^(?:gemini-[a-z0-9.-]+)?$")] = ""
     gemini_api_key: SecretStr = SecretStr("")
+
+
+class OperationsSettings(BaseSettings):
+    model_config = DatabaseSettings.model_config
+
+    research_background_enabled: bool = False
+    m6_cache_enabled: bool = False
+    m6_rate_limits_enabled: bool = False
+    m6_cache_url: SecretStr = SecretStr("redis://127.0.0.1:6379/2")
+    m6_control_url: SecretStr = SecretStr("redis://127.0.0.1:6379/3")
+    m6_stream_capacity: Annotated[int, Field(ge=1, le=100)] = 20
+    m6_login_ip_limit: Annotated[int, Field(ge=1)] = 30
+    m6_login_account_limit: Annotated[int, Field(ge=1)] = 5
+    m6_document_limit: Annotated[int, Field(ge=1)] = 30
+    m6_query_limit: Annotated[int, Field(ge=1)] = 10
+    m6_report_limit: Annotated[int, Field(ge=1)] = 5
+    m6_trace_enabled: bool = False
+    m6_trace_url: str = ""
+    m6_trace_public_key: SecretStr = SecretStr("")
+    m6_trace_secret_key: SecretStr = SecretStr("")
+
+    @field_validator("m6_cache_url", "m6_control_url")
+    @classmethod
+    def check_redis(cls, value: SecretStr) -> SecretStr:
+        return IngestionSettings.check_redis_url(value)

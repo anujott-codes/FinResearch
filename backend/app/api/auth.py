@@ -13,6 +13,7 @@ from app.db.models import User
 from app.db.session import get_session
 from app.schemas.auth import Credentials, PublicUser, Registration, TokenResponse
 from app.services import auth
+from app.services.rate_limits import login_limits
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 COOKIE = "finresearch_refresh"
@@ -77,25 +78,38 @@ async def login(
     db: Database,
 ) -> TokenResponse:
     _check_origin(request, settings, required=False)
+    await login_limits(
+        request,
+        body.email,
+        settings.signing_key,
+        production=settings.app_env == "production",
+    )
     token = await auth.login(db, body.email, body.password.get_secret_value())
     if token is None:
         raise HTTPException(401, "Invalid credentials")
     return _session_response(response, token, settings)
 
 
-def get_user_id(
+def get_access_claims(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     settings: Settings,
-) -> UUID:
+) -> tuple[UUID, float]:
     error = HTTPException(
         401, "Invalid access token", headers={"WWW-Authenticate": "Bearer"}
     )
     if credentials is None:
         raise error
     try:
-        return security.read_access_token(credentials.credentials, settings)
+        return security.read_access_claims(credentials.credentials, settings)
     except (jwt.InvalidTokenError, ValueError) as exc:
         raise error from exc
+
+
+Access = Annotated[tuple[UUID, float], Depends(get_access_claims)]
+
+
+def get_user_id(claims: Access) -> UUID:
+    return claims[0]
 
 
 @router.get("/me")

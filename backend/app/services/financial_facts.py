@@ -5,11 +5,11 @@ from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import FinancialFact
+from app.db.models import FinancialFact, FinancialRevision
 from app.services.sec import FISCAL_END, Filing, companyfacts_url
 
 CONCEPTS = {
@@ -138,11 +138,20 @@ def preferred_facts(observations: Iterable[FinancialFact]) -> FactCoverage:
 async def persist_facts(
     db: AsyncSession, company_id: UUID, year: int, observations: list[dict]
 ) -> FactCoverage:
+    changed = False
     for start in range(0, len(observations), 250):
-        await db.execute(
+        rows = await db.scalars(
             insert(FinancialFact)
             .values(observations[start : start + 250])
             .on_conflict_do_nothing(constraint="uq_financial_facts_observation")
+            .returning(FinancialFact.id)
+        )
+        changed = bool(rows.first()) or changed
+    if changed:
+        await db.execute(
+            update(FinancialRevision)
+            .where(FinancialRevision.id == 1)
+            .values(revision=FinancialRevision.revision + 1)
         )
     rows = await db.scalars(
         select(FinancialFact).where(

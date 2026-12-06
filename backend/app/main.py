@@ -2,14 +2,12 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import asyncpg
-import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from app.ai.research_model import GeminiResearchModel
 from app.api.auth import router as auth_router
 from app.api.documents import router as documents_router
 from app.api.health import router as health_router
@@ -17,8 +15,15 @@ from app.api.ingestion import router as ingestion_router
 from app.api.research import router as research_router
 from app.api.retrieval import router as retrieval_router
 from app.api.workspaces import router as workspaces_router
-from app.core.config import ResearchSettings, RetrievalSettings
+from app.core.config import OperationsSettings
+from app.core.telemetry import (
+    RequestTelemetry,
+    enable_local_logging,
+    finish_tracing,
+    trace_client,
+)
 from app.db.session import lifespan as database_lifespan
+from app.services.cache import Cache, redis_client
 from app.services.documents import InvalidUpload
 from app.services.ingestion_errors import IngestionError
 from app.services.research_errors import (
@@ -26,7 +31,7 @@ from app.services.research_errors import (
     ResearchRouteMismatch,
     ResearchUnavailable,
 )
-from app.services.retrieval import retrieval_resources
+from app.services.research_resources import research_resources
 from app.services.retrieval_errors import (
     CorpusChanged,
     CorpusTooLarge,
@@ -41,34 +46,33 @@ from app.services.workspaces import WorkspaceIngestionActive, WorkspaceNotFound
 async def lifespan(app: FastAPI):
     async with AsyncExitStack() as stack:
         await stack.enter_async_context(database_lifespan(app))
-        app.state.retrieval_resources = None
-        try:
-            settings = RetrievalSettings()
-        except ValueError:
-            pass
-        else:
-            app.state.retrieval_resources = await stack.enter_async_context(
-                retrieval_resources(settings)
+        enable_local_logging()
+        operations = OperationsSettings()
+        app.state.operations = operations
+        app.state.active_streams = 0
+        app.state.control = await stack.enter_async_context(
+            redis_client(operations.m6_control_url)
+        )
+        cache = None
+        if operations.m6_cache_enabled:
+            cache = Cache(
+                await stack.enter_async_context(redis_client(operations.m6_cache_url))
             )
-        app.state.research_model = None
+        app.state.cache = cache
+        (
+            app.state.retrieval_resources,
+            app.state.research_model,
+        ) = await stack.enter_async_context(research_resources(cache))
         app.state.research_slots = asyncio.Semaphore(2)
+        app.state.trace_client = trace_client(operations)
         try:
-            research = ResearchSettings()
-        except ValueError:
-            pass
-        else:
-            key = research.gemini_api_key.get_secret_value().strip()
-            if research.research_hosted_enabled and research.research_model and key:
-                http = await stack.enter_async_context(
-                    httpx.AsyncClient(timeout=10, trust_env=False)
-                )
-                app.state.research_model = GeminiResearchModel(
-                    http, key, research.research_model
-                )
-        yield
+            yield
+        finally:
+            await finish_tracing(app.state.trace_client, shutdown=True)
 
 
 app = FastAPI(title="FinResearch API", lifespan=lifespan)
+app.add_middleware(RequestTelemetry)
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(workspaces_router)

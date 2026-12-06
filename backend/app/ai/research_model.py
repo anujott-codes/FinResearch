@@ -1,19 +1,22 @@
 import asyncio
 import json
-import logging
 from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 import httpx
 from pydantic import BaseModel
 
+from app.core.telemetry import phase, usage
 from app.schemas.research import ExcerptSelection, Plan
-from app.services.research_errors import InvalidResearchOutput, ResearchUnavailable
+from app.services.research_errors import (
+    InvalidResearchOutput,
+    ResearchProviderRejected,
+    ResearchUnavailable,
+)
 
 Guard = Callable[[], Awaitable[None]]
 INPUT_TOKENS = 8192
 OUTPUT_TOKENS = 1200
-logger = logging.getLogger(__name__)
 
 PLAN_PROMPT = (
     "Classify the supplied question as financial, qualitative, comparative or clarification. "
@@ -54,22 +57,38 @@ class GeminiResearchModel:
 
     async def _post(self, method: str, payload: dict, guard: Guard) -> dict:
         await guard()
+        phase_name = f"research_model_{method}"
         try:
-            async with asyncio.timeout(10):
-                response = await self.http.post(
-                    f"{self.url}:{method}",
-                    headers={"x-goog-api-key": self.key},
-                    json=payload,
+            with phase(phase_name) as observation:
+                async with asyncio.timeout(10):
+                    response = await self.http.post(
+                        f"{self.url}:{method}",
+                        headers={"x-goog-api-key": self.key},
+                        json=payload,
+                    )
+                response.raise_for_status()
+                try:
+                    body = response.json()
+                except ValueError:
+                    raise InvalidResearchOutput from None
+                if not isinstance(body, dict):
+                    raise InvalidResearchOutput
+                usage(
+                    "research_generation"
+                    if method == "generateContent"
+                    else phase_name,
+                    self.model,
+                    body,
+                    observation,
+                    count_only=method == "countTokens",
                 )
-            response.raise_for_status()
-        except (httpx.HTTPError, TimeoutError):
+        except httpx.HTTPStatusError as error:
+            status = error.response.status_code
+            if status in {408, 429} or status >= 500:
+                raise ResearchUnavailable from None
+            raise ResearchProviderRejected from None
+        except (httpx.TransportError, TimeoutError):
             raise ResearchUnavailable from None
-        try:
-            body = response.json()
-        except ValueError:
-            raise InvalidResearchOutput from None
-        if not isinstance(body, dict):
-            raise InvalidResearchOutput
         return body
 
     async def _generate[T: BaseModel](
@@ -113,26 +132,6 @@ class GeminiResearchModel:
         if total > INPUT_TOKENS:
             raise ResearchInputTooLarge
         body = await self._post("generateContent", request, guard)
-        usage = body.get("usageMetadata")
-        if isinstance(usage, dict):
-            logger.info(
-                "Hosted research generation",
-                extra={
-                    "model": self.model,
-                    "stage": schema.__name__,
-                    "counted_input_tokens": total,
-                    **{
-                        key: usage[key]
-                        for key in (
-                            "promptTokenCount",
-                            "candidatesTokenCount",
-                            "thoughtsTokenCount",
-                            "totalTokenCount",
-                        )
-                        if type(usage.get(key)) is int
-                    },
-                },
-            )
         try:
             [candidate] = body["candidates"]
             if candidate["finishReason"] != "STOP":

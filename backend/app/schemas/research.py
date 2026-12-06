@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
 from app.schemas.retrieval import SearchRequest
 from app.schemas.workspaces import FiscalYears, Selections, Ticker
@@ -206,3 +206,35 @@ class ResearchReport(ResearchRunResponse):
     report_created_at: datetime
     report: ReportContent
     citations: list[Citation]
+
+
+class AcceptedRun(StrictModel):
+    run_id: UUID
+    workspace_id: UUID
+    status: Literal["queued"] = "queued"
+    created_at: datetime
+
+
+class ActiveRun(AcceptedRun):
+    status: Literal["queued", "running"]
+    attempts: int
+
+
+class RunError(StrictModel):
+    code: str
+
+
+class FailedRun(AcceptedRun):
+    status: Literal["failed"] = "failed"
+    finished_at: datetime
+    error: RunError
+
+
+RunStatus = Annotated[
+    ActiveRun | FailedRun | ResearchRunResponse, Field(discriminator="status")
+]
+
+
+class ResearchProgress(StrictModel):
+    stage: Literal["planning", "retrieving", "verifying", "saving"]
+    generation: StrictInt = Field(ge=1)

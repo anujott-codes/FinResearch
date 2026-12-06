@@ -33,6 +33,14 @@ def auth_env(monkeypatch: pytest.MonkeyPatch, database_url: str) -> None:
     monkeypatch.setenv("JWT_SECRET_HEX", "12" * 32)
     monkeypatch.setenv("AUTH_ALLOWED_ORIGINS", '["http://127.0.0.1:8000"]')
     monkeypatch.setenv("APP_ENV", "local")
+    for setting in (
+        "RESEARCH_BACKGROUND_ENABLED",
+        "RESEARCH_HOSTED_ENABLED",
+        "M6_CACHE_ENABLED",
+        "M6_RATE_LIMITS_ENABLED",
+        "M6_TRACE_ENABLED",
+    ):
+        monkeypatch.setenv(setting, "false")
 
 
 @pytest.fixture
@@ -69,4 +77,33 @@ def chroma_url(auth_env, monkeypatch):
     monkeypatch.setenv("ALLOW_HOSTED_PRIVATE_PDFS", "false")
     monkeypatch.setenv("ALLOW_HOSTED_PRIVATE_QA", "false")
     monkeypatch.setenv("INGESTION_ENABLED", "false")
+    return value
+
+
+@pytest.fixture
+def m6_redis(auth_env, monkeypatch):
+    from urllib.parse import urlsplit, urlunsplit
+
+    value = os.getenv("TEST_M6_REDIS_URL")
+    if not value:
+        pytest.fail(
+            "Set TEST_M6_REDIS_URL to a disposable Redis URL with database 10–13"
+        )
+    url = urlsplit(value)
+    if url.scheme not in {"redis", "rediss"} or url.path not in {
+        "/10",
+        "/11",
+        "/12",
+        "/13",
+    }:
+        pytest.fail("Use Redis DB 10–13 on a disposable instance for M6")
+    for name, offset in {
+        "INGESTION_BROKER_URL": 0,
+        "M6_CONTROL_URL": 1,
+        "M6_CACHE_URL": 2,
+    }.items():
+        monkeypatch.setenv(
+            name, urlunsplit(url._replace(path=f"/{int(url.path[1:]) + offset}"))
+        )
+    monkeypatch.setenv("RESEARCH_BACKGROUND_ENABLED", "true")
     return value

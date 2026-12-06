@@ -5,6 +5,7 @@ from typing import Protocol
 
 import httpx
 
+from app.core.telemetry import phase, usage
 from app.services.ingestion_errors import IngestionError
 from app.services.sec import retry_after
 
@@ -67,24 +68,27 @@ class GeminiEmbedder:
             for content in inputs
         ]
         try:
-            async with asyncio.timeout(20):
-                response = await self.http.post(
-                    ENDPOINT,
-                    headers={"x-goog-api-key": self.api_key},
-                    json={"requests": requests},
-                )
+            with phase("embedding") as observation:
+                async with asyncio.timeout(20):
+                    response = await self.http.post(
+                        ENDPOINT,
+                        headers={"x-goog-api-key": self.api_key},
+                        json={"requests": requests},
+                    )
+                if response.status_code == 429 or response.status_code >= 500:
+                    raise IngestionError(
+                        "embedding_unavailable",
+                        retryable=True,
+                        retry_after=retry_after(response.headers.get("retry-after")),
+                    )
+                if response.status_code != 200:
+                    raise IngestionError("embedding_rejected")
+                body = response.json()
+                vectors = [item["values"] for item in body["embeddings"]]
+                usage("embedding", GEMINI_MODEL, body, observation)
+                return vectors
         except (httpx.TransportError, TimeoutError) as exc:
             raise IngestionError("embedding_unavailable", retryable=True) from exc
-        if response.status_code == 429 or response.status_code >= 500:
-            raise IngestionError(
-                "embedding_unavailable",
-                retryable=True,
-                retry_after=retry_after(response.headers.get("retry-after")),
-            )
-        if response.status_code != 200:
-            raise IngestionError("embedding_rejected")
-        try:
-            return [item["values"] for item in response.json()["embeddings"]]
         except (KeyError, TypeError, ValueError) as exc:
             raise IngestionError("embedding_invalid_response") from exc
 

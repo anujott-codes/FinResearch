@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TypedDict
 
@@ -18,9 +19,10 @@ from app.schemas.research import (
 )
 from app.schemas.retrieval import Passage, SearchRequest
 from app.schemas.workspaces import FISCAL_YEARS
+from app.services.cache import Cache
 from app.services.calculations import calculate_metrics, fact_keys
 from app.services.financial_facts import CONCEPTS
-from app.services.financial_lookup import FactKey, FactResults, get_financial_metrics
+from app.services.financial_lookup import FactKey, FactResults, lookup_facts
 from app.services.research_errors import (
     InvalidResearchOutput,
     ResearchRouteMismatch,
@@ -44,6 +46,8 @@ class ResearchRuntime:
     model: ResearchModel | None
     hosted_slots: asyncio.Semaphore
     report: bool
+    progress: Callable[[str], Awaitable[None]] | None = None
+    cache: Cache | None = None
 
 
 class ResearchState(TypedDict, total=False):
@@ -61,6 +65,8 @@ class ResearchState(TypedDict, total=False):
 async def classify(state: ResearchState, runtime: Runtime[ResearchRuntime]) -> dict:
     context = runtime.context
     request = state["request"]
+    if context.progress is not None:
+        await context.progress("planning")
     local = local_plan(request)
     if local is None:
         if context.model is None:
@@ -104,11 +110,13 @@ async def classify(state: ResearchState, runtime: Runtime[ResearchRuntime]) -> d
 
 async def fetch_facts(context: ResearchRuntime, keys: set[FactKey]) -> FactResults:
     async with context.sessions() as db:
-        return await get_financial_metrics(
+        return await lookup_facts(
             db,
             context.scope.owner_id,
             context.scope.workspace_id,
             keys,
+            context.scope.pairs,
+            context.cache,
         )
 
 
@@ -215,6 +223,8 @@ async def document_round(
 
 
 async def execute(state: ResearchState, runtime: Runtime[ResearchRuntime]) -> dict:
+    if runtime.context.progress is not None:
+        await runtime.context.progress("retrieving")
     docs = [target for target in state["targets"] if target.metric == "document"]
     facts, documents = await document_round(
         state,

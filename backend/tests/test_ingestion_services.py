@@ -30,6 +30,7 @@ from app.main import app
 from app.services.financial_facts import preferred_facts
 from app.services.ingestion_errors import IngestionError
 from app.services.storage import open_storage
+from app.workers.celery_app import app as celery_app
 from app.workers.publishing import publish
 
 pytestmark = [pytest.mark.postgres, pytest.mark.ingestion]
@@ -51,6 +52,9 @@ def live_worker(auth_env, monkeypatch, tmp_path):
         if not setting:
             pytest.fail(f"Set TEST_{name} for the isolated ingestion suite")
         monkeypatch.setenv(name, setting)
+    monkeypatch.setattr(
+        celery_app.conf, "broker_url", os.environ["INGESTION_BROKER_URL"]
+    )
     if not os.environ["STORAGE_BUCKET"].endswith("-test"):
         pytest.fail("Use a dedicated bucket ending in -test")
     for name, value in {
@@ -78,6 +82,8 @@ def live_worker(auth_env, monkeypatch, tmp_path):
                 "-A",
                 "m3_worker:celery_app",
                 "worker",
+                "-Q",
+                "finresearch_ingestion",
                 "--concurrency=1",
                 "--loglevel=INFO",
                 "--without-gossip",

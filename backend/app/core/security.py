@@ -47,7 +47,7 @@ def issue_access_token(user_id: UUID, settings: AuthSettings) -> str:
     )
 
 
-def read_access_token(token: str, settings: AuthSettings) -> UUID:
+def read_access_claims(token: str, settings: AuthSettings) -> tuple[UUID, float]:
     claims = jwt.decode(
         token,
         settings.signing_key,
@@ -56,7 +56,11 @@ def read_access_token(token: str, settings: AuthSettings) -> UUID:
         audience=settings.jwt_audience,
         options={"require": ["sub", "iss", "aud", "iat", "exp"]},
     )
-    return UUID(claims["sub"])
+    return UUID(claims["sub"]), float(claims["exp"])
+
+
+def read_access_token(token: str, settings: AuthSettings) -> UUID:
+    return read_access_claims(token, settings)[0]
 
 
 def new_refresh_token() -> str:

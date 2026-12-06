@@ -2,6 +2,10 @@ class ResearchUnavailable(Exception):
     pass
 
 
+class ResearchProviderRejected(ResearchUnavailable):
+    pass
+
+
 class InvalidResearchOutput(ResearchUnavailable):
     pass
 

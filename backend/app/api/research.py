@@ -1,17 +1,39 @@
 import asyncio
+import re
+from time import monotonic
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.routing import APIRoute
+from pydantic import ValidationError
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.ai.research_graph import ResearchRuntime
+from app.ai.research_intent import local_plan
+from app.api.auth import Access, Settings
 from app.api.dependencies import Database, Owner
-from app.schemas.research import ResearchAnswer, ResearchReport, ResearchRunResponse
+from app.api.streaming import EventStream, event
+from app.schemas.research import (
+    AcceptedRun,
+    ResearchAnswer,
+    ResearchProgress,
+    ResearchReport,
+    RunError,
+    RunStatus,
+)
 from app.schemas.retrieval import SearchRequest
+from app.services.rate_limits import owner_limit
 from app.services.reports import read_saved
 from app.services.research import execute_research
-from app.services.research_errors import ResearchUnavailable
+from app.services.research_errors import (
+    ResearchNotFound,
+    ResearchRouteMismatch,
+    ResearchUnavailable,
+)
 from app.services.research_evidence import read_scope
+from app.services.research_runs import KeyConflict, admit, owned_status
+from app.workers.research_publishing import dispatch, progress_channel
 
 RESEARCH_BODY_LIMIT = 16 * 1024
 BODY_TOO_LARGE = {413: {"description": "Request body exceeds 16 KiB"}}
@@ -44,7 +66,7 @@ async def run_request(
     workspace_id: UUID,
     *,
     report: bool,
-) -> ResearchAnswer | ResearchRunResponse:
+) -> ResearchAnswer:
     scope = await read_scope(db, owner_id, workspace_id)
     await db.rollback()
     configured = request.app.state.retrieval_resources
@@ -55,6 +77,7 @@ async def run_request(
         model=request.app.state.research_model,
         hosted_slots=request.app.state.research_slots,
         report=report,
+        cache=getattr(request.app.state, "cache", None),
     )
     work = asyncio.create_task(execute_research(body, context))
     disconnect = asyncio.create_task(wait_for_disconnect(request))
@@ -75,7 +98,7 @@ router = APIRouter(prefix="/api/v1", tags=["research"], route_class=ResearchRout
 
 @router.post(
     "/workspaces/{workspace_id}/research",
-    status_code=201,
+    status_code=202,
     max_body_size=RESEARCH_BODY_LIMIT,
     responses=BODY_TOO_LARGE,
 )
@@ -86,26 +109,112 @@ async def create_report(
     response: Response,
     owner_id: Owner,
     db: Database,
-) -> ResearchRunResponse:
-    result = await run_request(request, body, db, owner_id, workspace_id, report=True)
-    assert isinstance(result, ResearchRunResponse)
-    response.headers["Location"] = f"/api/v1/reports/{result.report_id}"
+    settings: Settings,
+) -> AcceptedRun:
+    await read_scope(db, owner_id, workspace_id)
+    await db.rollback()
+    if not request.app.state.operations.research_background_enabled:
+        raise HTTPException(503, {"code": "background_disabled"})
+    if "\x00" in body.query:
+        raise ResearchRouteMismatch("invalid_query")
+    plan = local_plan(body)
+    if plan is not None and plan.intent != "comparative":
+        raise ResearchRouteMismatch(plan.clarification or "use_query")
+    keys = request.headers.getlist("idempotency-key")
+    if len(keys) > 1 or (keys and not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", keys[0])):
+        raise HTTPException(422, {"code": "invalid_idempotency_key"})
+    await owner_limit(
+        request, owner_id, "report", production=settings.app_env == "production"
+    )
+    try:
+        accepted, delivery = await admit(
+            db,
+            owner_id,
+            workspace_id,
+            body,
+            keys[0] if keys else None,
+            request.state.request_id,
+        )
+    except KeyConflict:
+        raise HTTPException(409, {"code": "idempotency_conflict"}) from None
+    if delivery is not None:
+        await dispatch(db, delivery)
+    response.headers["Location"] = f"/api/v1/research/{accepted.run_id}"
     response.headers["Cache-Control"] = "no-store"
-    return result
+    return accepted
 
 
 @router.get("/research/{run_id}")
 async def get_run(
-    run_id: UUID,
-    owner_id: Owner,
-    db: Database,
-    response: Response,
-) -> ResearchRunResponse:
-    result = await read_saved(db, owner_id, run_id, by_report=False)
+    run_id: UUID, owner_id: Owner, db: Database, response: Response
+) -> RunStatus:
+    result, _ = await owned_status(db, owner_id, run_id)
     response.headers["Cache-Control"] = "no-store"
-    return ResearchRunResponse.model_validate(
-        result.model_dump(include=set(ResearchRunResponse.model_fields))
-    )
+    return result
+
+
+async def progress_stream(state, owner_id: UUID, run_id: UUID):
+    async def snapshot():
+        async with state.session_factory() as db, asyncio.timeout(2):
+            return await owned_status(db, owner_id, run_id)
+
+    pubsub = state.control.pubsub(ignore_subscribe_messages=True)
+    try:
+        current, _ = await snapshot()
+        if current.status in {"completed", "failed"}:
+            yield event(current.status, current)
+            return
+        yield event("status", current)
+        next_check, heartbeat = monotonic() + 3, monotonic() + 15
+        try:
+            await pubsub.subscribe(progress_channel(run_id))
+            subscribed = True
+        except RedisError:
+            subscribed = False
+        while True:
+            message = None
+            if subscribed:
+                try:
+                    message = await pubsub.get_message(timeout=0.25)
+                except RedisError:
+                    subscribed = False
+            if not subscribed:
+                await asyncio.sleep(0.25)
+            if message or monotonic() >= next_check:
+                latest, generation = await snapshot()
+                if latest.status in {"completed", "failed"}:
+                    yield event(latest.status, latest)
+                    return
+                if current != latest:
+                    current = latest
+                    yield event("status", current)
+                next_check = monotonic() + 3
+                if message and latest.status == "running":
+                    try:
+                        progress = ResearchProgress.model_validate_json(message["data"])
+                    except ValidationError:
+                        continue
+                    if progress.generation == generation:
+                        yield event("progress", progress)
+            if monotonic() >= heartbeat:
+                yield b": heartbeat\n\n"
+                heartbeat = monotonic() + 15
+    except ResearchNotFound:
+        return
+    except (SQLAlchemyError, OSError, TimeoutError):
+        yield event("error", RunError(code="status_unavailable"))
+    finally:
+        await pubsub.aclose()
+
+
+@router.get("/research/{run_id}/events", response_class=EventStream, status_code=200)
+async def get_events(
+    run_id: UUID, request: Request, owner_id: Owner, db: Database, claims: Access
+):
+    await owned_status(db, owner_id, run_id)
+    await db.rollback()
+    state = request.app.state
+    return EventStream(state, claims[1], 300, progress_stream(state, owner_id, run_id))
 
 
 @router.get("/reports/{report_id}")
