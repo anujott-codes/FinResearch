@@ -37,6 +37,8 @@ node_modules/
 /frontend/build/
 /frontend/coverage/
 /frontend/next-env.d.ts
+/frontend/test-results/
+/frontend/playwright-report/
 *.tsbuildinfo
 .vercel
 npm-debug.log*

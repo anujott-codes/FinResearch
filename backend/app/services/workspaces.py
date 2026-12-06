@@ -7,7 +7,12 @@ from sqlalchemy.sql import Select
 
 from app.ai.indexing import delete_workspace_index
 from app.db.models import Company, Document, IngestionJob, Workspace, WorkspaceCompany
-from app.schemas.workspaces import WorkspaceCreate, WorkspacePatch, WorkspaceResponse
+from app.schemas.workspaces import (
+    PendingDeletion,
+    WorkspaceCreate,
+    WorkspacePatch,
+    WorkspaceResponse,
+)
 from app.services.ingestion_jobs import ACTIVE, eligible_documents, refresh_workspace
 from app.services.storage import StorageFactory
 
@@ -106,6 +111,34 @@ async def get_workspace(
     if row is None:
         raise WorkspaceNotFound
     return workspace_response(*row)
+
+
+def pending_deletions(owner_id: UUID) -> Select:
+    return select(Workspace.id, Workspace.name, Workspace.deletion_started_at).where(
+        Workspace.owner_id == owner_id, Workspace.deletion_started_at.is_not(None)
+    )
+
+
+async def list_deletions(
+    session: AsyncSession, owner_id: UUID, limit: int, offset: int
+) -> list[PendingDeletion]:
+    if offset > MAX_POSTGRES_OFFSET:
+        return []
+    query = pending_deletions(owner_id).order_by(
+        Workspace.deletion_started_at.desc(), Workspace.id.desc()
+    )
+    rows = (await session.execute(query.limit(limit).offset(offset))).mappings()
+    return [PendingDeletion.model_validate(row) for row in rows]
+
+
+async def get_deletion(
+    session: AsyncSession, owner_id: UUID, workspace_id: UUID
+) -> PendingDeletion:
+    query = pending_deletions(owner_id).where(Workspace.id == workspace_id)
+    row = (await session.execute(query)).mappings().one_or_none()
+    if row is None:
+        raise WorkspaceNotFound
+    return PendingDeletion.model_validate(row)
 
 
 async def replace_scope(

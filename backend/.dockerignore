@@ -1,0 +1,15 @@
+*
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!alembic
+!alembic/**
+!app
+!app/**
+!tests
+!tests/m7_demo.py
+!tests/m3_support.py
+!tests/fixtures
+!tests/fixtures/m3
+!tests/fixtures/m3/**
+**/__pycache__

@@ -1,0 +1,162 @@
+x-backend: &backend
+  image: finresearch-backend:${RELEASE:?Set RELEASE to the deployed commit}
+  build:
+    context: ./backend
+    target: production
+  restart: unless-stopped
+  depends_on: &backend-ready
+    postgres: {condition: service_healthy}
+    redis-control: {condition: service_healthy}
+    redis-cache: {condition: service_healthy}
+    chroma: {condition: service_healthy}
+
+x-database: &database
+  DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+x-broker: &broker
+  INGESTION_BROKER_URL: redis://redis-control:6379/0
+x-storage: &storage
+  STORAGE_MODE: aws
+  STORAGE_BUCKET: ${STORAGE_BUCKET:?Set STORAGE_BUCKET}
+  STORAGE_REGION: ${STORAGE_REGION:-us-east-1}
+  AWS_EC2_METADATA_V1_DISABLED: "true"
+x-ingestion: &ingestion
+  INGESTION_ENABLED: ${INGESTION_ENABLED:-true}
+  SEC_USER_AGENT: ${SEC_USER_AGENT:?Set SEC_USER_AGENT}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY}
+  ALLOW_HOSTED_PRIVATE_PDFS: ${ALLOW_HOSTED_PRIVATE_PDFS:-false}
+x-retrieval: &retrieval
+  CHROMA_URL: http://chroma:8000
+  GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY}
+  RETRIEVAL_ENABLED: ${RETRIEVAL_ENABLED:-true}
+  ALLOW_HOSTED_PRIVATE_PDFS: ${ALLOW_HOSTED_PRIVATE_PDFS:-false}
+x-research: &research
+  RESEARCH_HOSTED_ENABLED: ${RESEARCH_HOSTED_ENABLED:-true}
+  RESEARCH_MODEL: ${RESEARCH_MODEL:-}
+x-operations: &operations
+  M6_CONTROL_URL: redis://redis-control:6379/3
+  M6_CACHE_URL: redis://redis-cache:6379/2
+  M6_CACHE_ENABLED: ${M6_CACHE_ENABLED:-true}
+  M6_TRACE_ENABLED: ${M6_TRACE_ENABLED:-false}
+  M6_TRACE_URL: ${M6_TRACE_URL:-}
+  M6_TRACE_PUBLIC_KEY: ${M6_TRACE_PUBLIC_KEY:-}
+  M6_TRACE_SECRET_KEY: ${M6_TRACE_SECRET_KEY:-}
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  redis-control:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redis_control_data:/data]
+    healthcheck: &redis-health
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  redis-cache:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck: *redis-health
+  chroma:
+    image: chromadb/chroma:1.5.9
+    restart: unless-stopped
+    volumes: [chroma_data:/data]
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8000;
+          printf 'GET /api/v2/heartbeat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3;
+          IFS= read -r status <&3;
+          [[ "$$status" == "HTTP/1.1 200 "* ]]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  migrate:
+    <<: *backend
+    environment: *database
+    profiles: ["operations"]
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres: {condition: service_healthy}
+  api:
+    <<: *backend
+    environment:
+      <<: [*database, *broker, *storage, *ingestion, *retrieval, *research, *operations]
+      APP_ENV: production
+      JWT_SECRET_HEX: ${JWT_SECRET_HEX:?Set JWT_SECRET_HEX}
+      AUTH_ALLOWED_ORIGINS: ${AUTH_ALLOWED_ORIGINS:?Set AUTH_ALLOWED_ORIGINS}
+      DOCUMENT_QA_ENABLED: ${DOCUMENT_QA_ENABLED:-true}
+      DOCUMENT_QA_MODEL: ${DOCUMENT_QA_MODEL:-}
+      ALLOW_HOSTED_PRIVATE_QA: ${ALLOW_HOSTED_PRIVATE_QA:-false}
+      RESEARCH_BACKGROUND_ENABLED: ${RESEARCH_BACKGROUND_ENABLED:-true}
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.29.246.2"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health',timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [default, proxy]
+  ingestion:
+    <<: *backend
+    environment:
+      <<: [*database, *broker, *storage, *ingestion]
+      CHROMA_URL: http://chroma:8000
+      INGESTION_CACHE_URL: redis://redis-cache:6379/1
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "finresearch_ingestion", "--concurrency=1"]
+  research:
+    <<: *backend
+    environment:
+      <<: [*database, *broker, *retrieval, *research, *operations]
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "finresearch_research", "--concurrency=1"]
+  research-reconcile:
+    <<: *backend
+    environment:
+      <<: [*database, *broker]
+    command: ["python", "-m", "app.workers.research_reconcile", "--watch"]
+  web:
+    image: finresearch-web:${RELEASE}
+    build: ./frontend
+    restart: unless-stopped
+    networks: [proxy]
+  nginx:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:?Set the public hostname}
+      NGINX_ENVSUBST_FILTER: "^PUBLIC_HOST$"
+    volumes:
+      - ./infra/nginx/production.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./infra/nginx/upstreams.conf:/etc/nginx/includes/upstreams.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/finresearch-acme:/var/www/acme:ro
+    depends_on:
+      api: {condition: service_healthy}
+      web: {condition: service_started}
+    networks:
+      proxy: {ipv4_address: 172.29.246.2}
+volumes:
+  postgres_data:
+  redis_control_data:
+  chroma_data:
+networks:
+  proxy:
+    ipam:
+      config: [{subnet: 172.29.246.0/24}]

@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -72,15 +72,22 @@ class AuthSettings(BaseSettings):
 class StorageSettings(BaseSettings):
     model_config = DatabaseSettings.model_config
 
-    storage_endpoint_url: str
+    storage_mode: Literal["minio", "aws"] = "minio"
+    storage_endpoint_url: str = ""
     storage_region: Annotated[str, Field(min_length=1)] = "us-east-1"
     storage_bucket: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")]
-    storage_access_key_id: SecretStr
-    storage_secret_access_key: SecretStr
+    storage_access_key_id: SecretStr = SecretStr("")
+    storage_secret_access_key: SecretStr = SecretStr("")
 
     @field_validator("storage_endpoint_url")
     @classmethod
     def check_endpoint(cls, value: str) -> str:
+        if not value:
+            return value
+        return cls.check_http_origin(value)
+
+    @staticmethod
+    def check_http_origin(value: str) -> str:
         endpoint = urlsplit(value)
         if (
             endpoint.scheme not in {"http", "https"}
@@ -94,12 +101,19 @@ class StorageSettings(BaseSettings):
         _ = endpoint.port
         return value
 
-    @field_validator("storage_access_key_id", "storage_secret_access_key")
-    @classmethod
-    def check_credential(cls, value: SecretStr) -> SecretStr:
-        if not value.get_secret_value().strip():
-            raise ValueError("Storage credential must be set")
-        return value
+    @model_validator(mode="after")
+    def check_storage_mode(self):
+        has_key = bool(self.storage_access_key_id.get_secret_value().strip())
+        has_secret = bool(self.storage_secret_access_key.get_secret_value().strip())
+        if self.storage_mode == "minio" and not (
+            self.storage_endpoint_url and has_key and has_secret
+        ):
+            raise ValueError("MinIO needs an endpoint and both storage credentials")
+        if self.storage_mode == "aws" and (
+            self.storage_endpoint_url or has_key or has_secret
+        ):
+            raise ValueError("AWS storage uses the SDK endpoint and credential chain")
+        return self
 
 
 class ChromaSettings(BaseSettings):
@@ -110,7 +124,7 @@ class ChromaSettings(BaseSettings):
     @field_validator("chroma_url")
     @classmethod
     def check_chroma_url(cls, value: str) -> str:
-        return StorageSettings.check_endpoint(value).rstrip("/")
+        return StorageSettings.check_http_origin(value).rstrip("/")
 
 
 class IngestionSettings(ChromaSettings):

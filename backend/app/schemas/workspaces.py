@@ -94,3 +94,13 @@ class WorkspaceResponse(BaseModel):
 
 class WorkspaceList(BaseModel):
     items: list[WorkspaceResponse]
+
+
+class PendingDeletion(BaseModel):
+    id: UUID
+    name: str
+    deletion_started_at: datetime
+
+
+class PendingDeletionList(BaseModel):
+    items: list[PendingDeletion]

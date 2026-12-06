@@ -1,0 +1,25 @@
+import type { components } from "./openapi";
+
+type Schema = components["schemas"];
+export type User = Schema["PublicUser"];
+export type Token = Schema["TokenResponse"];
+export type Catalog = Schema["CompanyCatalog"];
+export type PendingDeletion = Schema["PendingDeletion"];
+export type PendingDeletionList = Schema["PendingDeletionList"];
+export type Workspace = Schema["WorkspaceResponse"];
+export type WorkspaceInput = Schema["WorkspaceCreate"];
+export type DocumentItem = Schema["UploadedDocumentItem"] | Schema["FilingDocumentItem"];
+export type Job = Schema["JobSummary"];
+export type AcceptedRun = Schema["AcceptedRun"];
+export type RunHistory = Schema["RunHistory"];
+export type Run = RunHistory["items"][number];
+export type Progress = import("zod").infer<typeof import("./research").runProgress>;
+export type Report = Schema["ResearchReport"];
+export type ReportContent = Schema["ReportContent"];
+export type ReportCitation = Report["citations"][number];
+export type Passage = Schema["Passage"];
+export type Answer = Schema["AnswerResponse"];
+export type ResearchAnswer = Schema["FinancialAnswer"] | Schema["QualitativeAnswer"] | Schema["Clarification"];
+export type Target = Schema["Target"];
+export type Gap = Schema["Gap"];
+export type Value = Schema["FinancialValue"];

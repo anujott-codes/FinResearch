@@ -1,6 +1,7 @@
 import asyncio
 import re
 from time import monotonic
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -12,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.ai.research_graph import ResearchRuntime
 from app.ai.research_intent import local_plan
 from app.api.auth import Access, Settings
-from app.api.dependencies import Database, Owner
+from app.api.dependencies import Database, Limit, Offset, Owner
 from app.api.streaming import EventStream, event
 from app.schemas.research import (
     AcceptedRun,
@@ -20,6 +21,7 @@ from app.schemas.research import (
     ResearchProgress,
     ResearchReport,
     RunError,
+    RunHistory,
     RunStatus,
 )
 from app.schemas.retrieval import SearchRequest
@@ -32,7 +34,7 @@ from app.services.research_errors import (
     ResearchUnavailable,
 )
 from app.services.research_evidence import read_scope
-from app.services.research_runs import KeyConflict, admit, owned_status
+from app.services.research_runs import KeyConflict, admit, history, owned_status
 from app.workers.research_publishing import dispatch, progress_channel
 
 RESEARCH_BODY_LIMIT = 16 * 1024
@@ -149,6 +151,28 @@ async def get_run(
     run_id: UUID, owner_id: Owner, db: Database, response: Response
 ) -> RunStatus:
     result, _ = await owned_status(db, owner_id, run_id)
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@router.get("/workspaces/{workspace_id}/research")
+async def list_runs(
+    workspace_id: UUID,
+    owner_id: Owner,
+    db: Database,
+    response: Response,
+    view: Literal["all", "reports"] = "all",
+    limit: Limit = 20,
+    offset: Offset = 0,
+) -> RunHistory:
+    result = await history(
+        db,
+        owner_id,
+        workspace_id,
+        reports=view == "reports",
+        limit=limit,
+        offset=offset,
+    )
     response.headers["Cache-Control"] = "no-store"
     return result
 

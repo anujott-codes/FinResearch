@@ -4,6 +4,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.answers import AnswerGenerator, ContextPassage
+from app.ai.research_intent import conflicting_filters, mentioned_scope
 from app.schemas.retrieval import (
     AnswerResponse,
     CanonicalPassage,
@@ -11,11 +12,32 @@ from app.schemas.retrieval import (
     Passage,
     SearchRequest,
 )
-from app.services.retrieval import RetrievalClients, check_projection, rank_passages
+from app.schemas.workspaces import FISCAL_YEARS
+from app.services.retrieval import (
+    RetrievalClients,
+    check_projection,
+    rank_passages,
+    read_projection,
+)
 from app.services.retrieval_errors import RetrievalUnavailable
 
 CONTEXT_BYTES = 6000
 INPUT_TOKENS = 8192
+
+
+def question_scope(request: SearchRequest) -> SearchRequest | None:
+    if request.filters.document_type == "uploaded_pdf":
+        return request
+    companies, years = mentioned_scope(request.query.casefold())
+    if years.difference(FISCAL_YEARS) or conflicting_filters(request, companies, years):
+        return None
+    filters = request.filters.model_copy(
+        update={
+            "companies": sorted(companies) if companies else request.filters.companies,
+            "fiscal_years": sorted(years) if years else request.filters.fiscal_years,
+        }
+    )
+    return request.model_copy(update={"filters": filters})
 
 
 def build_context(rows: list[CanonicalPassage]) -> list[ContextPassage]:
@@ -77,8 +99,20 @@ async def answer_question(
 ) -> AnswerResponse:
     if progress is not None:
         await progress("retrieving")
+    scoped = question_scope(request)
+    if scoped is None:
+        projection = await read_projection(db, owner_id, workspace_id)
+        if not clients.settings.document_qa_enabled:
+            raise RetrievalUnavailable
+        return AnswerResponse(
+            status="insufficient_evidence",
+            mode=request.mode or clients.settings.retrieval_mode,
+            index_version=projection.version,
+            citations=[],
+            statements=[],
+        )
     result = await rank_passages(
-        db, owner_id, workspace_id, request, clients, for_answer=True
+        db, owner_id, workspace_id, scoped, clients, for_answer=True
     )
     context = build_context(result.passages)
     output = GeneratedAnswer(status="insufficient_evidence", statements=[])

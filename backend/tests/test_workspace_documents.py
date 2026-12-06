@@ -554,3 +554,40 @@ def test_workspace_and_document_constraints(auth_env, storage) -> None:
             assert (await client.delete(url, headers=owner)).status_code == 204
 
     asyncio.run(run())
+
+
+def test_pending_deletion_is_owner_only_and_recoverable(auth_env, storage, pdf_bytes):
+    async def run():
+        async with api_client() as client:
+            _, owner = await register(client)
+            _, stranger = await register(client)
+            base = await create(client, owner)
+            status = f"{base}/deletion"
+            pending = f"{WORKSPACES}/deletions"
+            assert (await client.get(status, headers=owner)).status_code == 404
+            assert (await upload(client, base, owner, pdf_bytes)).status_code == 201
+            storage.fail_delete_after = 0
+            assert (await client.delete(base, headers=owner)).status_code == 503
+            for path in (base, f"{base}/documents", f"{base}/research"):
+                assert (await client.get(path, headers=owner)).status_code == 404
+            result = await client.get(status, headers=owner)
+            assert result.headers["cache-control"] == "no-store"
+            assert set(result.json()) == {"id", "name", "deletion_started_at"}
+            assert (await client.get(pending, headers=owner)).json()["items"] == [
+                result.json()
+            ]
+            assert (
+                await client.get(pending, headers=owner, params={"offset": 1})
+            ).json()["items"] == []
+            assert (await client.get(pending, headers=stranger)).json()["items"] == []
+            assert (await client.get(status, headers=stranger)).status_code == 404
+            assert (await client.delete(base, headers=stranger)).status_code == 404
+            storage.fail_delete_after = None
+            retries = await asyncio.gather(
+                client.delete(base, headers=owner), client.delete(base, headers=owner)
+            )
+            assert sorted(result.status_code for result in retries) == [204, 404]
+            assert (await client.get(status, headers=owner)).status_code == 404
+            assert not (await client.get(pending, headers=owner)).json()["items"]
+
+    asyncio.run(run())

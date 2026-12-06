@@ -3,9 +3,9 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from pydantic import TypeAdapter
-from sqlalchemy import and_, select
+from sqlalchemy import and_, cast, func, literal, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from app.ai.research_graph import ResearchRuntime, ResearchState
 from app.db.models import (
@@ -35,6 +35,52 @@ from app.services.ingestion_jobs import published_document
 from app.services.research_errors import InvalidResearchOutput, ResearchNotFound
 
 CITATION_SCHEMA = TypeAdapter(Citation)
+
+
+def saved_report_visible():
+    """Apply current workspace scope and publication rules to a joined report."""
+    selected_pairs = (
+        select(
+            func.coalesce(
+                func.jsonb_agg(
+                    func.jsonb_build_array(Company.ticker, WorkspaceCompany.fiscal_year)
+                ),
+                cast(literal("[]"), JSONB),
+            )
+        )
+        .select_from(WorkspaceCompany)
+        .join(Company, Company.id == WorkspaceCompany.company_id)
+        .where(WorkspaceCompany.workspace_id == ResearchRun.workspace_id)
+        .correlate(ResearchRun)
+        .scalar_subquery()
+    )
+    published_chunk = (
+        select(DocumentChunk.id)
+        .join(Document, Document.id == DocumentChunk.document_id)
+        .where(
+            DocumentChunk.id == ReportCitation.chunk_id,
+            Document.workspace_id == ResearchRun.workspace_id,
+            Document.document_type == "sec_10k",
+            published_document(),
+            DocumentChunk.configuration == Document.published_config,
+        )
+        .correlate(ReportCitation, ResearchRun)
+        .exists()
+    )
+    invalid_citation = (
+        select(ReportCitation.id)
+        .where(
+            ReportCitation.report_id == Report.id,
+            ReportCitation.evidence_type == "chunk",
+            ~published_chunk,
+        )
+        .correlate(Report, ResearchRun)
+        .exists()
+    )
+    return and_(
+        cast(selected_pairs, JSONB).contains(ResearchRun.authorized_pairs),
+        ~invalid_citation,
+    )
 
 
 def references(state: ResearchState) -> list[Citation]:
@@ -148,13 +194,13 @@ def build_report(state: ResearchState) -> tuple[ReportContent, list[Citation]]:
     ), snapshots
 
 
-def run_response(run: ResearchRun, report: Report) -> ResearchRunResponse:
+def run_response(run: ResearchRun, report_id: UUID) -> ResearchRunResponse:
     return ResearchRunResponse(
         run_id=run.id,
         workspace_id=run.workspace_id,
         status=run.status,
         outcome=run.outcome,
-        report_id=report.id,
+        report_id=report_id,
         created_at=run.created_at,
         completed_at=run.completed_at,
     )
@@ -205,7 +251,7 @@ async def insert_report(
             )
         )
     await db.flush()
-    return run_response(run, report)
+    return run_response(run, report.id)
 
 
 async def read_saved(
@@ -216,54 +262,29 @@ async def read_saved(
     by_report: bool,
 ) -> ResearchReport:
     match = Report.id == resource_id if by_report else ResearchRun.id == resource_id
-    scope_pairs = aliased(WorkspaceCompany)
     rows = (
         await db.execute(
-            select(
-                ResearchRun,
-                Report,
-                ReportCitation,
-                Document.id,
-                Company.ticker,
-                scope_pairs.fiscal_year,
-            )
+            select(ResearchRun, Report, ReportCitation)
             .select_from(ResearchRun)
             .join(Workspace, Workspace.id == ResearchRun.workspace_id)
             .join(Report, Report.research_run_id == ResearchRun.id)
             .outerjoin(ReportCitation, ReportCitation.report_id == Report.id)
-            .outerjoin(DocumentChunk, DocumentChunk.id == ReportCitation.chunk_id)
-            .outerjoin(
-                Document,
-                and_(
-                    Document.workspace_id == Workspace.id,
-                    Document.document_type == "sec_10k",
-                    published_document(),
-                    Document.id == DocumentChunk.document_id,
-                    DocumentChunk.configuration == Document.published_config,
-                ),
-            )
-            .outerjoin(scope_pairs, scope_pairs.workspace_id == Workspace.id)
-            .outerjoin(Company, Company.id == scope_pairs.company_id)
             .where(
                 match,
                 Workspace.owner_id == owner_id,
                 Workspace.deletion_started_at.is_(None),
+                saved_report_visible(),
             )
         )
     ).all()
     if not rows:
         raise ResearchNotFound
     run, report = rows[0][:2]
-    selected = {(row.ticker, row.fiscal_year) for row in rows}
-    if not {tuple(pair) for pair in run.authorized_pairs} <= selected:
-        raise ResearchNotFound
-    saved = {}
-    for _, _, citation, published_chunk, _, _ in rows:
-        if citation is None:
-            continue
-        if citation.evidence_type == "chunk" and published_chunk is None:
-            raise ResearchNotFound
-        saved[citation.id] = CITATION_SCHEMA.validate_python(citation.source_snapshot)
+    saved = {
+        citation.id: CITATION_SCHEMA.validate_python(citation.source_snapshot)
+        for _, _, citation in rows
+        if citation is not None
+    }
     content = ReportContent.model_validate(report.structured_content)
     reference_order = dict.fromkeys(
         [
@@ -275,7 +296,7 @@ async def read_saved(
         + [excerpt.citation_id for excerpt in content.excerpts]
     )
     return ResearchReport(
-        **run_response(run, report).model_dump(),
+        **run_response(run, report.id).model_dump(),
         report_created_at=report.created_at,
         report=content,
         citations=[saved[ident] for ident in reference_order],

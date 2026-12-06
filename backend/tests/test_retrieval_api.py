@@ -1,4 +1,5 @@
 import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from hashlib import sha256
@@ -443,6 +444,103 @@ def test_disabled_empty_limit_timeout_and_reset(chroma_url, monkeypatch):
                 assert (await client.post(search, headers=owner, json=request)).json()[
                     "passages"
                 ] == []
+            finally:
+                await index.delete(workspace)
+
+    asyncio.run(run())
+
+
+def test_document_qa_applies_question_scope_before_ranking(chroma_url, monkeypatch):
+    async def run():
+        async with api_client() as client, httpx.AsyncClient(timeout=5) as http:
+            _, owner = await register(client)
+            base = await create(client, owner)
+            workspace = UUID(base.rsplit("/", 1)[1])
+            assert (
+                await client.patch(
+                    base, headers=owner, json={"fiscal_years": [2023, 2024]}
+                )
+            ).status_code == 200
+            index = ChromaIndex(http, chroma_url)
+            collection = await index.ensure_collection(
+                workspace, TestQuery.identity, 3, None
+            )
+            try:
+                older, private, _, _ = await seed(workspace, collection)
+                async with app.state.session_factory() as db:
+                    latest = await db.scalar(
+                        select(DocumentChunk.id)
+                        .join(Document)
+                        .where(
+                            Document.workspace_id == workspace,
+                            Document.fiscal_year == 2024,
+                        )
+                    )
+                await index.upsert(
+                    collection,
+                    [str(older), str(latest), str(private)],
+                    [[1, 0, 0], [0, 1, 0], [1, 0, 0]],
+                    [{"test": True}] * 3,
+                )
+                configured = app.state.retrieval_resources
+                embedder, answer = TestQuery(), TestAnswer()
+                monkeypatch.setattr(
+                    app.state,
+                    "retrieval_resources",
+                    replace(
+                        configured,
+                        clients=replace(configured.clients, embedder=embedder),
+                        generator=answer,
+                    ),
+                )
+                payload = {
+                    "query": "What were Microsoft's key business risks in FY2024?",
+                    "mode": "dense",
+                }
+                url = f"{base}/query"
+                for accept in ("application/json", "text/event-stream"):
+                    response = await client.post(
+                        url, headers={**owner, "Accept": accept}, json=payload
+                    )
+                    assert response.status_code == 200
+                    result = (
+                        response.json()
+                        if accept == "application/json"
+                        else json.loads(
+                            response.text.split("event: result\ndata: ", 1)[
+                                1
+                            ].splitlines()[0]
+                        )
+                    )
+                    assert [item["evidence_id"] for item in result["citations"]] == [
+                        str(latest)
+                    ]
+                    assert all(
+                        p.fiscal_year == 2024 and p.ticker == "MSFT"
+                        for p in answer.generated[-1]
+                    )
+
+                for change in (
+                    {"filters": {"fiscal_years": [2023]}},
+                    {"query": "Microsoft risks in FY2025"},
+                ):
+                    result = (
+                        await client.post(
+                            url, headers=owner, json={**payload, **change}
+                        )
+                    ).json()
+                    assert result["status"] == "insufficient_evidence"
+                    assert result["citations"] == result["statements"] == []
+                assert len(embedder.calls) == len(answer.generated) == 2
+
+                assert (
+                    await client.patch(
+                        base, headers=owner, json={"fiscal_years": [2023]}
+                    )
+                ).status_code == 200
+                result = (await client.post(url, headers=owner, json=payload)).json()
+                assert result["status"] == "insufficient_evidence"
+                assert not result["citations"]
             finally:
                 await index.delete(workspace)
 

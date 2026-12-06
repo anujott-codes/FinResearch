@@ -1,0 +1,90 @@
+name: FinResearch checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://finresearch:fixture-local-only@127.0.0.1:15432/finresearch_ci_test
+      TEST_CHROMA_URL: http://127.0.0.1:18001
+      M6_MEASUREMENT_OUTPUT: /tmp/finresearch-ci-measurement.json
+      M6_CONTROL_URL: redis://127.0.0.1:16379/14
+      TEST_M6_REDIS_URL: redis://127.0.0.1:16379/10
+      TEST_INGESTION_BROKER_URL: redis://127.0.0.1:16379/8
+      TEST_INGESTION_CACHE_URL: redis://127.0.0.1:16379/9
+      TEST_STORAGE_ENDPOINT_URL: http://127.0.0.1:19000
+      TEST_STORAGE_REGION: us-east-1
+      TEST_STORAGE_ACCESS_KEY_ID: fixture-app
+      TEST_STORAGE_SECRET_ACCESS_KEY: fixture-app-password
+      TEST_STORAGE_BUCKET: finresearch-ci-test
+      TEST_STORAGE_READER_ACCESS_KEY_ID: fixture-reader
+      TEST_STORAGE_READER_SECRET_ACCESS_KEY: fixture-reader-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.7.3"
+          python-version: "3.12"
+      - run: uv --directory backend sync --locked --extra observability
+      - run: uv --directory backend run --locked ruff check .
+      - run: uv --directory backend run --locked ruff format --check .
+      - run: python3 infra/check-production-env.py
+      - run: uv --directory backend run --locked pytest -o junit_family=xunit2 --junitxml=/tmp/finresearch-unit.xml
+      - name: Prepare isolated integration services
+        env:
+          STORAGE_BUCKET: finresearch-ci-test
+        run: |
+          docker compose -p finresearch-m7-ci --env-file .env.demo.example -f docker-compose.yml -f compose.demo.yml --profile ingestion --profile storage up -d --wait postgres redis chroma minio
+          docker compose -p finresearch-m7-ci --env-file .env.demo.example -f docker-compose.yml -f compose.demo.yml --profile ingestion --profile storage run --rm bucket
+          docker compose -p finresearch-m7-ci --env-file .env.demo.example -f docker-compose.yml -f compose.demo.yml --profile ingestion --profile storage exec -T postgres createdb -U finresearch finresearch_ci_test
+          docker compose -p finresearch-m7-ci --env-file .env.demo.example -f docker-compose.yml -f compose.demo.yml --profile ingestion --profile storage exec -T minio sh -eu -c '
+            export MC_CONFIG_DIR="$(mktemp -d)"
+            mc alias set local http://127.0.0.1:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null
+            printf "%s" "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\"],\"Resource\":[\"arn:aws:s3:::finresearch-ci-test/workspaces/*\"]},{\"Effect\":\"Allow\",\"Action\":[\"s3:ListBucket\"],\"Resource\":[\"arn:aws:s3:::finresearch-ci-test\"],\"Condition\":{\"StringLike\":{\"s3:prefix\":\"workspaces/*\"}}}]}" > "$MC_CONFIG_DIR/reader.json"
+            mc admin policy create local finresearch-test-reader "$MC_CONFIG_DIR/reader.json"
+            mc admin user add local fixture-reader fixture-reader-password
+            mc admin policy attach local finresearch-test-reader --user fixture-reader
+          '
+      - run: uv --directory backend run --locked --extra observability pytest -m postgres --junitxml=/tmp/finresearch-integration.xml
+      - name: Check required tests were executed
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          for label in ("unit", "integration"):
+              report = ET.parse(f"/tmp/finresearch-{label}.xml")
+              assert report.findall(".//testcase"), label
+              assert not report.findall(".//skipped"), label
+          PY
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Start the fixture deployment
+        working-directory: .
+        run: |
+          docker compose --project-name finresearch-m7 --env-file .env.demo.example -f docker-compose.yml -f compose.demo.yml --profile ingestion --profile storage up -d --build --wait
+          docker compose --project-name finresearch-m7 --env-file .env.demo.example -f docker-compose.yml -f compose.demo.yml --profile ingestion --profile storage exec -T nginx nginx -t
+      - run: npm run test:e2e
+        env:
+          M7_WORKER_CONTROL: "1"

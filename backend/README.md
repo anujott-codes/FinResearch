@@ -723,3 +723,10 @@ uv run --locked python -m app.ai.m6_measurement --workload reads \
 uv run --locked python -m app.ai.m6_measurement --workload reports \
   --workspace "$workspace_id" --samples 12 --concurrency 4 --log "$worker_log"
 ```
+
+## Run the M7 browser demo
+
+See the [deployment runbook](../docs/m7_deployment.md#local-fixture-demo) for
+the browser demo using fixture SEC data, real local persistence and an isolated
+Compose project. The application uses the production image without fixture
+adapters for the hosted deployment.

@@ -10,21 +10,28 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.research_graph import ResearchRuntime, ResearchState
-from app.db.models import ResearchRun, Workspace
+from app.db.models import Report, ResearchRun, Workspace
 from app.schemas.research import (
     AcceptedRun,
     ActiveRun,
     FailedRun,
     ResearchRunResponse,
     RunError,
+    RunHistory,
     RunStatus,
 )
 from app.schemas.retrieval import SearchRequest
-from app.services.reports import build_report, insert_report, read_saved
+from app.services.reports import (
+    build_report,
+    insert_report,
+    read_saved,
+    run_response,
+    saved_report_visible,
+)
 from app.services.research import verify_result
 from app.services.research_errors import ResearchNotFound
 from app.services.research_evidence import ResearchScope, read_scope
-from app.services.workspaces import lock_workspace
+from app.services.workspaces import lock_workspace, require_active_workspace
 
 ATTEMPT_SECONDS = 90
 HARD_LIMIT = 120
@@ -335,6 +342,10 @@ async def owned_status(
         return ResearchRunResponse.model_validate(
             saved.model_dump(include=set(ResearchRunResponse.model_fields))
         ), run.generation
+    return unfinished_status(run), run.generation
+
+
+def unfinished_status(run: ResearchRun) -> ActiveRun | FailedRun:
     common = {
         "run_id": run.id,
         "workspace_id": run.workspace_id,
@@ -343,5 +354,49 @@ async def owned_status(
     if run.status == "failed":
         return FailedRun(
             **common, finished_at=run.finished_at, error=RunError(code=run.error_code)
-        ), run.generation
-    return ActiveRun(**common, status=run.status, attempts=run.attempts), run.generation
+        )
+    return ActiveRun(**common, status=run.status, attempts=run.attempts)
+
+
+async def history(
+    db: AsyncSession,
+    owner_id: UUID,
+    workspace_id: UUID,
+    *,
+    reports: bool,
+    limit: int,
+    offset: int,
+) -> RunHistory:
+    await require_active_workspace(db, owner_id, workspace_id)
+    visible_report = and_(
+        ResearchRun.status == "completed",
+        Report.id.is_not(None),
+        saved_report_visible(),
+    )
+    rows = (
+        await db.execute(
+            select(ResearchRun, Report.id)
+            .join(Workspace, Workspace.id == ResearchRun.workspace_id)
+            .outerjoin(Report, Report.research_run_id == ResearchRun.id)
+            .where(
+                Workspace.id == workspace_id,
+                Workspace.owner_id == owner_id,
+                Workspace.deletion_started_at.is_(None),
+                visible_report
+                if reports
+                else or_(ResearchRun.status != "completed", visible_report),
+            )
+            .order_by(ResearchRun.created_at.desc(), ResearchRun.id.desc())
+            .limit(limit + 1)
+            .offset(offset)
+        )
+    ).all()
+    return RunHistory(
+        items=[
+            run_response(run, report_id)
+            if report_id and run.status == "completed"
+            else unfinished_status(run)
+            for run, report_id in rows[:limit]
+        ],
+        has_more=len(rows) > limit,
+    )

@@ -9,6 +9,8 @@ from app.schemas.workspaces import (
     FISCAL_YEARS,
     CompanyCatalog,
     CompanyResponse,
+    PendingDeletion,
+    PendingDeletionList,
     WorkspaceCreate,
     WorkspaceList,
     WorkspacePatch,
@@ -48,6 +50,29 @@ async def list_owned(
     return WorkspaceList(
         items=await workspaces.list_workspaces(db, owner_id, limit, offset)
     )
+
+
+@router.get("/workspaces/deletions")
+async def deletions(
+    owner_id: Owner,
+    db: Database,
+    response: Response,
+    limit: Limit = 50,
+    offset: Offset = 0,
+) -> PendingDeletionList:
+    response.headers["Cache-Control"] = "no-store"
+    return PendingDeletionList(
+        items=await workspaces.list_deletions(db, owner_id, limit, offset)
+    )
+
+
+@router.get("/workspaces/{workspace_id}/deletion")
+async def deletion(
+    workspace_id: UUID, owner_id: Owner, db: Database, response: Response
+) -> PendingDeletion:
+    result = await workspaces.get_deletion(db, owner_id, workspace_id)
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @router.get("/workspaces/{workspace_id}")

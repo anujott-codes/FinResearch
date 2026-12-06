@@ -49,20 +49,28 @@ async def storage_call[T](operation: Callable[[], T]) -> T:
 class S3Storage:
     def __init__(self, settings: StorageSettings) -> None:
         self.bucket = settings.storage_bucket
+        local = settings.storage_mode == "minio"
+        connection = (
+            {
+                "endpoint_url": settings.storage_endpoint_url,
+                "aws_access_key_id": settings.storage_access_key_id.get_secret_value(),
+                "aws_secret_access_key": settings.storage_secret_access_key.get_secret_value(),
+            }
+            if local
+            else {}
+        )
         self.client = boto3.client(
             "s3",
-            endpoint_url=settings.storage_endpoint_url,
             region_name=settings.storage_region,
-            aws_access_key_id=settings.storage_access_key_id.get_secret_value(),
-            aws_secret_access_key=settings.storage_secret_access_key.get_secret_value(),
             config=Config(
-                s3={"addressing_style": "path"},
+                s3={"addressing_style": "path"} if local else None,
                 connect_timeout=3,
                 read_timeout=10,
                 retries={"mode": "standard", "total_max_attempts": 2},
                 request_checksum_calculation="when_required",
                 response_checksum_validation="when_required",
             ),
+            **connection,
         )
 
     async def put(

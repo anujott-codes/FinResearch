@@ -235,6 +235,11 @@ RunStatus = Annotated[
 ]
 
 
+class RunHistory(StrictModel):
+    items: list[RunStatus]
+    has_more: bool
+
+
 class ResearchProgress(StrictModel):
     stage: Literal["planning", "retrieving", "verifying", "saving"]
     generation: StrictInt = Field(ge=1)

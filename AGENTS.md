@@ -230,6 +230,8 @@ Base path `/api/v1`. Use Pydantic request/response models; consistent error form
 | POST | /workspaces | Create workspace (201) |
 | GET | /workspaces | List owned workspaces |
 | GET/PATCH/DELETE | /workspaces/{id} | Read/update/delete authorized workspace |
+| GET | /workspaces/deletions | List owner-only pending cleanup |
+| GET | /workspaces/{id}/deletion | Read owner-only pending cleanup status |
 | POST | /workspaces/{id}/documents | Upload document |
 | GET | /workspaces/{id}/documents | List documents |
 | POST | /workspaces/{id}/ingest | Start ingestion (202) |
@@ -360,4 +362,20 @@ Next.js auth/workspace/document/research UI, charts and citations, saved reports
 
 ## 14. Current work
 
-M1 through M6 are complete. The milestone specifications and verification reports are in `specs/`. Setup and recovery instructions are in `backend/README.md`. Measured retrieval and production engineering results are in `docs/m4_retrieval_evaluation.md` and `docs/m6_performance.md`. Comparative research uses durable Celery runs and bearer SSE as described in [ADR 0004](docs/adr/0004-background-research-and-streaming.md). M7 starts when explicitly requested.
+M1 through M6 are complete. The milestone specifications and verification reports are in `specs/`. Setup and recovery instructions are in `backend/README.md`. Measured retrieval and production engineering results are in `docs/m4_retrieval_evaluation.md` and `docs/m6_performance.md`. Comparative research uses durable Celery runs and bearer SSE as described in [ADR 0004](docs/adr/0004-background-research-and-streaming.md). M7 is implemented and verified locally. Remote CI and the live release gates remain open in the M7 specification.
+
+## 15. Frontend Skill Usage
+
+Use the following installed skills whenever relevant:
+
+- ui-ux-pro-max: Design systems and UX decisions.
+- frontend-design: UI and component implementation.
+- vercel-react-best-practices: React and Next.js engineering.
+- web-design-guidelines: UI/UX and accessibility audits.
+- playwright: Browser-based testing and verification.
+- security-best-practices: Security audits.
+
+Follow the approved frontend specification.
+Use only the skills relevant to the current task.
+Maintain a consistent design system across all pages.
+Verify implemented UI in the browser where possible.

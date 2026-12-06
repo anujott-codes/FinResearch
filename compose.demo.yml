@@ -1,0 +1,91 @@
+x-backend: &backend
+  build:
+    context: ./backend
+    target: ${DEMO_BACKEND_TARGET:-fixture}
+  environment: &backend-env
+    APP_ENV: local
+    M7_FIXTURE_MODE: ${M7_FIXTURE_MODE:-1}
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    JWT_SECRET_HEX: ${JWT_SECRET_HEX:?Set a demo JWT signing key}
+    AUTH_ALLOWED_ORIGINS: '["http://127.0.0.1:${DEMO_PORT:-8080}"]'
+    STORAGE_MODE: minio
+    STORAGE_ENDPOINT_URL: http://minio:9000
+    STORAGE_BUCKET: ${STORAGE_BUCKET:-finresearch-documents}
+    STORAGE_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY_ID:?Set the app storage access key}
+    STORAGE_SECRET_ACCESS_KEY: ${STORAGE_SECRET_ACCESS_KEY:?Set the app storage secret key}
+    INGESTION_ENABLED: "true"
+    SEC_USER_AGENT: ${SEC_USER_AGENT:-FinResearch fixture demo (local@example.invalid)}
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-fixture-only}
+    ALLOW_HOSTED_PRIVATE_PDFS: "false"
+    ALLOW_HOSTED_PRIVATE_QA: "false"
+    INGESTION_BROKER_URL: redis://redis:6379/0
+    INGESTION_CACHE_URL: redis://redis:6379/1
+    CHROMA_URL: http://chroma:8000
+    RETRIEVAL_ENABLED: "true"
+    DOCUMENT_QA_ENABLED: "true"
+    DOCUMENT_QA_MODEL: ${DOCUMENT_QA_MODEL:-}
+    RESEARCH_HOSTED_ENABLED: "true"
+    RESEARCH_MODEL: ${RESEARCH_MODEL:-}
+    RESEARCH_BACKGROUND_ENABLED: "true"
+    M6_CONTROL_URL: redis://redis:6379/3
+    M6_CACHE_URL: redis://redis:6379/2
+    M7_WORKER_CONTROL: /tmp/finresearch-demo-control
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+    chroma: {condition: service_healthy}
+    minio: {condition: service_healthy}
+
+services:
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres: {condition: service_healthy}
+  bucket:
+    profiles: ["storage"]
+    build: ./infra/minio
+    network_mode: service:minio
+    entrypoint: ["/bin/sh", "/usr/local/bin/finresearch-minio-bootstrap"]
+    command: ["${STORAGE_BUCKET:-finresearch-documents}", "${STORAGE_ACCESS_KEY_ID}", "${STORAGE_SECRET_ACCESS_KEY}"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    depends_on:
+      minio: {condition: service_healthy}
+  api:
+    <<: *backend
+    command: ["uvicorn", "${DEMO_API_MODULE:-m7_demo}:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
+    depends_on: &demo-ready
+      migrate: {condition: service_completed_successfully}
+      bucket: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      chroma: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health',timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  ingestion:
+    <<: *backend
+    command: ["celery", "-A", "${DEMO_WORKER_MODULE:-m7_demo:celery_app}", "worker", "-Q", "finresearch_ingestion", "--concurrency=1"]
+    depends_on: *demo-ready
+  research:
+    <<: *backend
+    command: ["celery", "-A", "${DEMO_WORKER_MODULE:-m7_demo:celery_app}", "worker", "-Q", "finresearch_research", "--concurrency=1"]
+    depends_on: *demo-ready
+  research-reconcile:
+    <<: *backend
+    command: ["python", "-m", "app.workers.research_reconcile", "--watch"]
+    depends_on: *demo-ready
+  web:
+    build: ./frontend
+  nginx:
+    image: nginx:1.28-alpine
+    ports: ["127.0.0.1:${DEMO_PORT:-8080}:8080"]
+    volumes:
+      - ./infra/nginx/demo.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./infra/nginx/upstreams.conf:/etc/nginx/includes/upstreams.conf:ro
+    depends_on:
+      api: {condition: service_healthy}
+      web: {condition: service_started}
