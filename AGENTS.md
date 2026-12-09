@@ -235,6 +235,7 @@ Base path `/api/v1`. Use Pydantic request/response models; consistent error form
 | POST | /workspaces/{id}/documents | Upload document |
 | GET | /workspaces/{id}/documents | List documents |
 | DELETE | /workspaces/{id}/documents/{document_id} | Delete a private PDF or retry pending cleanup |
+| POST/GET | /workspaces/{id}/chat | Send a chat message or page through conversation history |
 | POST | /workspaces/{id}/ingest | Start ingestion (202) |
 | GET | /jobs/{id} | Job status |
 | POST | /workspaces/{id}/query | Simple research query |
@@ -364,6 +365,8 @@ Next.js auth/workspace/document/research UI, charts and citations, saved reports
 ## 14. Current work
 
 M1 through M6 are complete. The milestone specifications and verification reports are in `specs/`. Setup and recovery instructions are in `backend/README.md`. Measured retrieval and production engineering results are in `docs/m4_retrieval_evaluation.md` and `docs/m6_performance.md`. Comparative research uses durable Celery runs and bearer SSE as described in [ADR 0004](docs/adr/0004-background-research-and-streaming.md). M7 is implemented and verified locally. Remote CI and the live release gates remain open in the M7 specification.
+
+The conversational research backend exposes one owner-only chat per workspace. It routes financial questions, document Q&A, and comparative reports through the existing research services. [ADR 0006](docs/adr/0006-workspace-research-chat.md) records conversation persistence, report recovery, and source visibility.
 
 ## 15. Frontend Skill Usage
 

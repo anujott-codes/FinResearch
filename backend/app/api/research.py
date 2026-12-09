@@ -71,16 +71,7 @@ async def run_request(
 ) -> ResearchAnswer:
     scope = await read_scope(db, owner_id, workspace_id)
     await db.rollback()
-    configured = request.app.state.retrieval_resources
-    context = ResearchRuntime(
-        scope=scope,
-        sessions=request.app.state.session_factory,
-        clients=configured.clients if configured else None,
-        model=request.app.state.research_model,
-        hosted_slots=request.app.state.research_slots,
-        report=report,
-        cache=getattr(request.app.state, "cache", None),
-    )
+    context = research_runtime(request.app.state, scope, report=report)
     work = asyncio.create_task(execute_research(body, context))
     disconnect = asyncio.create_task(wait_for_disconnect(request))
     try:
@@ -93,6 +84,19 @@ async def run_request(
             if not task.done():
                 task.cancel()
         await asyncio.gather(work, disconnect, return_exceptions=True)
+
+
+def research_runtime(state, scope, *, report: bool = False) -> ResearchRuntime:
+    configured = state.retrieval_resources
+    return ResearchRuntime(
+        scope=scope,
+        sessions=state.session_factory,
+        clients=configured.clients if configured else None,
+        model=state.research_model,
+        hosted_slots=state.research_slots,
+        report=report,
+        cache=getattr(state, "cache", None),
+    )
 
 
 router = APIRouter(prefix="/api/v1", tags=["research"], route_class=ResearchRoute)

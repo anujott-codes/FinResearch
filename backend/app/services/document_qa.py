@@ -96,6 +96,8 @@ async def answer_question(
     clients: RetrievalClients,
     generator: AnswerGenerator,
     progress: Callable[[str], Awaitable[None]] | None = None,
+    *,
+    document_id: UUID | None = None,
 ) -> AnswerResponse:
     if progress is not None:
         await progress("retrieving")
@@ -112,7 +114,15 @@ async def answer_question(
             statements=[],
         )
     result = await rank_passages(
-        db, owner_id, workspace_id, scoped, clients, for_answer=True
+        db,
+        owner_id,
+        workspace_id,
+        scoped,
+        clients,
+        for_answer=True,
+        eligible=(lambda passage: passage.document_id == document_id)
+        if document_id is not None
+        else None,
     )
     context = build_context(result.passages)
     output = GeneratedAnswer(status="insufficient_evidence", statements=[])

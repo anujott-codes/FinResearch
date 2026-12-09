@@ -189,6 +189,20 @@ async def get_document_source(
     return _passage(row).passage
 
 
+async def visible_evidence_ids(
+    db: AsyncSession, owner_id: UUID, workspace_id: UUID, evidence_ids: set[UUID]
+) -> set[UUID]:
+    if not evidence_ids:
+        return set()
+    query = (
+        _canonical_select()
+        .join(Workspace, Workspace.id == Document.workspace_id)
+        .where(*_owned(owner_id, workspace_id), DocumentChunk.id.in_(evidence_ids))
+        .with_only_columns(DocumentChunk.id)
+    )
+    return set(await db.scalars(query))
+
+
 async def _snapshot(db: AsyncSession, owner_id: UUID, workspace_id: UUID):
     authorized = (
         select(*_projection_columns(), Workspace.id)

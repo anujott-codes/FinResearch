@@ -748,3 +748,54 @@ See the [deployment runbook](../docs/m7_deployment.md#local-fixture-demo) for
 the browser demo using fixture SEC data, real local persistence and an isolated
 Compose project. The application uses the production image without fixture
 adapters for the hosted deployment.
+
+### Unified workspace chat
+
+Apply the backend migrations, including revision 0008, before starting the
+API. Use an existing workspace and access token. Each workspace has one
+conversation. The API chooses between financial lookup, document Q&A, and
+comparative reports based on the message and recent conversation context.
+
+Run the migration from the repository root.
+
+~~~sh
+uv --directory backend run --locked alembic upgrade head
+~~~
+
+Send a message with a fresh client message UUID.
+
+~~~sh
+client_message_id="$(uuidgen)"
+curl -sS "$workspace_url/chat" \
+  -H "Authorization: Bearer $token" \
+  -H "Content-Type: application/json" \
+  --data "{\"client_message_id\":\"$client_message_id\",\"message\":\"What was Apple's revenue in FY2024?\"}"
+~~~
+
+Reuse that UUID and message after an uncertain delivery. Use a new UUID for
+each follow-up, such as “What about the previous year?” or “Calculate the
+growth percentage.” If chat asks for clarification, send the missing
+information as the next message. Only one inline question per workspace
+runs at a time. A queued report allows subsequent questions.
+
+~~~sh
+curl -sS "$workspace_url/chat?limit=20" \
+  -H "Authorization: Bearer $token"
+~~~
+
+History returns each page in chronological order. Pass its `before` cursor
+to retrieve older turns. The assistant response includes `status`, display
+`text`, and the applicable `financial`, `document`, or `report` payload.
+Financial values use the existing exact string representation. A report
+with `queued` or `running` status includes a `run_id`. Poll history or follow
+`/api/v1/research/{run_id}/events` with bearer authentication. A completed
+report appears in the original turn with its comparison rows, chart series,
+and citations. If an inline turn expires as `chat_interrupted`, submit it
+again with a new UUID.
+
+Company- or year-specific document questions use SEC filings. General document
+questions can use any workspace evidence eligible for answering. To ask about a
+specific indexed PDF, name the file in the message. PDF answers require both
+existing private-hosting options. A source deletion or scope change can make
+a historical assistant response unavailable while preserving its user message.
+The existing standalone research routes continue to work.

@@ -20,6 +20,7 @@ from app.schemas.documents import (
     FilingDocumentItem,
     UploadedDocumentItem,
 )
+from app.services.chat import remove_pdf_answers
 from app.services.ingestion_jobs import (
     refresh_workspace,
     relevant_jobs,
@@ -258,6 +259,7 @@ async def delete_pdf(
                 IngestionJob.pdf_id == document_id,
             )
         )
+        await remove_pdf_answers(session, workspace_id, document_id)
         await refresh_workspace(session, workspace)
         await session.commit()
 

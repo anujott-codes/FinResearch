@@ -91,6 +91,20 @@ async def admit(
     key: str | None,
     request_id: UUID,
 ) -> tuple[AcceptedRun, Delivery | None]:
+    result = await stage_admission(db, owner_id, workspace_id, body, key, request_id)
+    await db.commit()
+    return result
+
+
+async def stage_admission(
+    db: AsyncSession,
+    owner_id: UUID,
+    workspace_id: UUID,
+    body: SearchRequest,
+    key: str | None,
+    request_id: UUID,
+) -> tuple[AcceptedRun, Delivery | None]:
+    """Stage a run so its caller can commit related records in the same transaction."""
     await lock_workspace(db, owner_id, workspace_id)
     payload = request_payload(body)
     digest = sha256(
@@ -112,7 +126,6 @@ async def admit(
                 workspace_id=workspace_id,
                 created_at=existing.created_at,
             )
-            await db.commit()
             return result, None
     scope = await read_scope(db, owner_id, workspace_id)
     now = await clock(db)
@@ -134,7 +147,6 @@ async def admit(
     await db.flush()
     result = AcceptedRun(run_id=run.id, workspace_id=workspace_id, created_at=now)
     delivery = Delivery(run.id, run.generation)
-    await db.commit()
     return result, delivery
 
 

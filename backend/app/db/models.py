@@ -367,6 +367,7 @@ class FinancialRevision(Base):
 class ResearchRun(Base):
     __tablename__ = "research_runs"
     __table_args__ = (
+        UniqueConstraint("workspace_id", "id", name="uq_research_runs_workspace_id"),
         CheckConstraint(
             "status IN ('queued','running','completed','failed')",
             name="ck_research_runs_status",
@@ -425,6 +426,52 @@ class ResearchRun(Base):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class ChatTurn(Base):
+    __tablename__ = "chat_turns"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id", "client_message_id", name="uq_chat_client_message"
+        ),
+        ForeignKeyConstraint(
+            ("workspace_id", "research_run_id"),
+            ("research_runs.workspace_id", "research_runs.id"),
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("research_run_id", name="uq_chat_research_run"),
+        CheckConstraint(
+            "num_nonnulls(processing_until, assistant, research_run_id) = 1",
+            name="ck_chat_turn_state",
+        ),
+        Index("ix_chat_workspace_history", "workspace_id", "created_at", "id"),
+        Index(
+            "uq_chat_workspace_processing",
+            "workspace_id",
+            unique=True,
+            postgresql_where=text("processing_until IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("conversations.workspace_id", ondelete="CASCADE")
+    )
+    client_message_id: Mapped[UUID]
+    message: Mapped[str] = mapped_column(String(1000))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    processing_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    assistant: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    context: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    research_run_id: Mapped[UUID | None]
 
 
 class Report(Base):
