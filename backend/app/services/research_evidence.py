@@ -6,10 +6,17 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.ai.research_intent import risk_heading
+from app.ai.research_intent import mentioned_scope, normalized, risk_heading
 from app.ai.research_model import ResearchInputTooLarge, ResearchModel
 from app.db.models import Company, Workspace, WorkspaceCompany
-from app.schemas.research import ChunkCitation, Excerpt, Gap, Plan, Target
+from app.schemas.research import (
+    ChunkCitation,
+    Excerpt,
+    Gap,
+    NarrativeClaim,
+    Plan,
+    Target,
+)
 from app.schemas.retrieval import Passage, SearchRequest
 from app.services.research_errors import InvalidResearchOutput, ResearchUnavailable
 from app.services.retrieval import Projection, RetrievalClients, rank_passages
@@ -18,7 +25,12 @@ from app.services.workspaces import WorkspaceNotFound
 
 RISK_PREAMBLE = re.compile(
     r"including those described below|^when any one or more of these risks|"
-    r"^because of the following factors|^the risks described below are not",
+    r"^because of the following factors|^the risks described below are not|"
+    r"^this section should be read in conjunction",
+    re.IGNORECASE,
+)
+OPERATING_SECTION = re.compile(
+    r"^item\s+(?:1\b|7\b)(?:[.: –—-]|$)|\bmanagement.s discussion and analysis\b",
     re.IGNORECASE,
 )
 
@@ -111,6 +123,10 @@ def risk_passage(passage: Passage) -> bool:
     return risk_heading(passage.section) and bool(passage_excerpts(passage, risk=True))
 
 
+def operating_passage(passage: Passage) -> bool:
+    return bool(OPERATING_SECTION.search(normalized_text(passage.section or "")))
+
+
 async def retrieve_target(
     sessions: async_sessionmaker[AsyncSession],
     scope: ResearchScope,
@@ -127,7 +143,10 @@ async def retrieve_target(
         return Gap(target_id=target.id, code="unsupported_document_type")
     if clients is None or not clients.settings.retrieval_enabled:
         return Gap(target_id=target.id, code="dependency_unavailable")
-    comparative_risk = plan.intent == "comparative" and plan.risks
+    comparative_risk = plan.intent == "comparative" and target.document_topic == "risk"
+    comparative_business = (
+        plan.intent == "comparative" and target.document_topic == "business"
+    )
     mode = request.mode or clients.settings.retrieval_mode
     if comparative_risk:
         query = (
@@ -137,6 +156,13 @@ async def retrieve_target(
         )
         if fallback and mode == "hybrid":
             mode = "dense"
+    elif comparative_business:
+        query = (
+            f"Form 10-K Item 7 management discussion of financial results, business segments, "
+            f"and drivers of performance: {plan.topic}"
+            if fallback
+            else f"Form 10-K business and operating performance: {plan.topic}"
+        )
     elif fallback:
         query = f"Form 10-K discussion: {plan.topic or 'business risk factors'}"
     else:
@@ -156,6 +182,11 @@ async def retrieve_target(
             await check_scope(db, scope, documents=True)
 
     try:
+        eligible = None
+        if comparative_risk:
+            eligible = risk_passage
+        elif comparative_business and not fallback and request.filters.section is None:
+            eligible = operating_passage
         async with sessions() as db, asyncio.timeout(10):
             result = await rank_passages(
                 db,
@@ -163,7 +194,7 @@ async def retrieve_target(
                 scope.workspace_id,
                 search,
                 clients,
-                eligible=risk_passage if comparative_risk else None,
+                eligible=eligible,
                 before_embedding=guard,
             )
     except (RetrievalUnavailable, TimeoutError):
@@ -253,6 +284,7 @@ async def select_excerpts(
                 "target_id": target_id,
                 "ticker": by_id[target_id].ticker,
                 "year": by_id[target_id].year,
+                "topic": by_id[target_id].document_topic,
                 "candidates": [
                     {"id": ident, "text": candidate.text}
                     for ident, candidate in candidates.items()
@@ -312,3 +344,82 @@ async def select_excerpts(
                 )
             )
     return output
+
+
+async def research_narrative(
+    sessions: async_sessionmaker[AsyncSession],
+    scope: ResearchScope,
+    question: str,
+    targets: list[Target],
+    excerpts: list[Excerpt],
+    model: ResearchModel,
+    *,
+    seconds: float,
+) -> list[NarrativeClaim]:
+    if not excerpts or seconds <= 0:
+        return []
+    by_target = {target.id: target for target in targets}
+    evidence = {}
+    budget = 3500
+    for ident, excerpt in enumerate(excerpts, 1):
+        size = len(excerpt.text.encode())
+        if size > budget:
+            continue
+        target = by_target[excerpt.target_id]
+        evidence[ident] = {
+            "id": ident,
+            "ticker": target.ticker,
+            "year": target.year,
+            "topic": target.document_topic,
+            "text": excerpt.text,
+        }
+        budget -= size
+
+    async def guard() -> None:
+        async with sessions() as db:
+            await check_scope(db, scope, documents=True)
+
+    try:
+        async with asyncio.timeout(seconds):
+            draft = await model.draft(
+                {"question": question, "excerpts": list(evidence.values())}, guard
+            )
+            candidates = {}
+            for ident, claim in enumerate(draft.claims, 1):
+                sources = set(claim.excerpt_ids)
+                if (
+                    len(sources) != len(claim.excerpt_ids)
+                    or not sources <= evidence.keys()
+                ):
+                    continue
+                supports = [evidence[source] for source in claim.excerpt_ids]
+                tickers = {source["ticker"] for source in supports}
+                mentioned, _ = mentioned_scope(normalized(claim.text))
+                if (
+                    re.search(r"\d|[%$€£]", claim.text)
+                    or not mentioned <= tickers
+                    or len({source["topic"] for source in supports}) != 1
+                    or (
+                        re.search(
+                            r"\bboth\b|\bwhereas\b|\bunlike\b",
+                            claim.text,
+                            re.IGNORECASE,
+                        )
+                        and len(tickers) < 2
+                    )
+                ):
+                    continue
+                candidates[ident] = {
+                    "id": ident,
+                    "claim": claim.text,
+                    "excerpts": supports,
+                }
+            if not candidates:
+                return []
+            review = await model.review({"claims": list(candidates.values())}, guard)
+    except (ResearchUnavailable, ResearchInputTooLarge, TimeoutError):
+        return []
+    accepted = set(review.accepted_ids)
+    if len(accepted) != len(review.accepted_ids) or not accepted <= candidates.keys():
+        return []
+    return [draft.claims[ident - 1] for ident in sorted(accepted)]

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { internalReturn, retryAfterDeadline } from "../src/lib/api";
+import { ApiError, internalReturn, message, retryAfterDeadline } from "../src/lib/api";
 import type { ReportContent } from "../src/lib/contracts";
-import { compareSeries, exactValue, runEvent } from "../src/lib/research";
+import { compareSeries, exactValue, runEvent, trendSegments } from "../src/lib/research";
 import { frames } from "../src/lib/sse";
 
 test("SSE handles heartbeat, multibyte split, CRLF and multiple messages", async () => {
@@ -24,6 +24,14 @@ test("run frames reject incomplete terminal state", () => {
   assert.equal(runEvent.safeParse({ status: "completed", run_id: crypto.randomUUID() }).success, false);
 });
 
+test("report rejection names each unsupported item", () => {
+  const detail = { code: "unsupported_question", unsupported_items: [
+    { kind: "metric", label: "EPS" }, { kind: "company", label: "Tesla" },
+  ] };
+  assert.match(message(new ApiError(422, detail, null)), /EPS, Tesla/);
+  assert.match(message(new ApiError(422, { code: detail.code }, null)), /supported financial metrics/);
+});
+
 test("chart gap and exact decimals use structured data", () => {
   const content: ReportContent = {
     schema_version: 1, title: "Compare", sections: [], facts: [], calculations: [], comparison: [],
@@ -39,6 +47,17 @@ test("chart gap and exact decimals use structured data", () => {
   };
   assert.equal(compareSeries(content)[0].points[1].number, null);
   assert.equal(exactValue(content.chart_series[0].points[0].value!), "9,007,199,254,740,993.005 USD");
+});
+
+test("trend keeps zero values and breaks at a missing year", () => {
+  const points = [
+    { target: { id: 1, ticker: "AAPL", year: 2022, metric: "revenue_yoy" }, number: 0 },
+    { target: { id: 2, ticker: "AAPL", year: 2023, metric: "revenue_yoy" }, number: null },
+    { target: { id: 3, ticker: "AAPL", year: 2024, metric: "revenue_yoy" }, number: -2.8 },
+  ] as const;
+  assert.deepEqual(trendSegments([...points], "AAPL", [2022, 2023, 2024]), [
+    [{ index: 0, value: 0 }], [{ index: 2, value: -2.8 }],
+  ]);
 });
 
 test("auth return paths stay within the workspace application", () => {

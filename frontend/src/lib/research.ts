@@ -78,3 +78,19 @@ export function compareSeries(content: ReportContent) {
   }
   return [...groups.values()];
 }
+
+export function trendSegments(points: ReturnType<typeof compareSeries>[number]["points"], ticker: string, years: number[]) {
+  const byYear = new Map(points.filter(point => point.target.ticker === ticker).map(point => [point.target.year, point.number]));
+  const segments: { index: number; value: number }[][] = [];
+  let segment: { index: number; value: number }[] = [];
+  for (const [index, year] of years.entries()) {
+    const value = byYear.get(year);
+    if (value == null) {
+      segment = [];
+    } else {
+      if (!segment.length) segments.push(segment);
+      segment.push({ index, value });
+    }
+  }
+  return segments;
+}

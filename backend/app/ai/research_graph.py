@@ -8,11 +8,18 @@ from langgraph.runtime import Runtime
 from langsmith import tracing_context
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.ai.research_intent import local_plan, plan_targets, validate_plan
+from app.ai.research_intent import (
+    comparative_plan,
+    local_plan,
+    plan_targets,
+    prepare_report_request,
+    validate_plan,
+)
 from app.ai.research_model import ResearchInputTooLarge, ResearchModel
 from app.schemas.research import (
     FinancialValue,
     Gap,
+    NarrativeClaim,
     Outcome,
     Plan,
     Target,
@@ -60,6 +67,7 @@ class ResearchState(TypedDict, total=False):
     financial_gaps: list[Gap]
     documents: DocumentResults
     outcome: Outcome
+    narrative: list[NarrativeClaim]
 
 
 async def classify(state: ResearchState, runtime: Runtime[ResearchRuntime]) -> dict:
@@ -67,7 +75,7 @@ async def classify(state: ResearchState, runtime: Runtime[ResearchRuntime]) -> d
     request = state["request"]
     if context.progress is not None:
         await context.progress("planning")
-    local = local_plan(request)
+    local = local_plan(request) or comparative_plan(request)
     if local is None:
         if context.model is None:
             raise ResearchUnavailable
@@ -103,7 +111,7 @@ async def classify(state: ResearchState, runtime: Runtime[ResearchRuntime]) -> d
         for key in fact_keys(target)
         if (key.ticker, key.year) in context.scope.pairs
     }
-    if len(targets) > 60 or len(keys) > 30:
+    if len(targets) > 66 or len(keys) > 30:
         raise InvalidResearchOutput
     return {"plan": plan, "targets": targets, "fact_keys": keys}
 
@@ -317,8 +325,13 @@ GRAPH = build_graph()
 
 async def run_graph(request: SearchRequest, context: ResearchRuntime) -> ResearchState:
     config = {"recursion_limit": 8}
+    if context.report:
+        request = prepare_report_request(request, context.scope.pairs)
     with tracing_context(enabled=False):
-        if local_plan(request) is not None or context.model is None:
+        local = local_plan(request) or comparative_plan(request)
+        if (
+            local is not None and not (local.risks or local.topic)
+        ) or context.model is None:
             return await GRAPH.ainvoke({"request": request}, config, context=context)
         if context.hosted_slots.locked():
             raise ResearchUnavailable

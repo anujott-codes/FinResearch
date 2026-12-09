@@ -26,6 +26,19 @@ and corpus eligibility use the current scope. Workspace deletion retains its
 marker until the collection and originals have been removed. Public financial
 observations remain available for other workspaces.
 
+The Documents API returns durable job summaries for selected SEC targets and
+the current page of private PDFs. The browser can show SEC progress before an
+original is stored and recover progress after a reload by polling that list.
+
+Private PDF deletion commits a document-level marker under the workspace
+lock, cancels the durable ingestion job, and advances the corpus version if
+the PDF was published. Retrieval excludes the document as soon as this
+transaction commits. Cleanup uses the Chroma collection ID and filters by
+document ID so it can remove partial projections without touching other
+documents. The marker survives failed cleanup until the original, vectors,
+and canonical database records have been removed. The owner can retry from
+the Documents page, and operators can retry through ingestion reconciliation.
+
 M3 uses Gemini Embedding 2 at 768 dimensions with text input for filings and
 PDFs. The private-PDF setting is off by default. An operator enabling it
 attests to a billing-enabled Gemini project and permission to send the chosen

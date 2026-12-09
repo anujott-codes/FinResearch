@@ -26,6 +26,7 @@ from app.services.research_errors import (
     ResearchRouteMismatch,
     ResearchUnavailable,
 )
+from app.services.research_evidence import research_narrative
 from app.services.research_resources import research_resources
 from app.services.research_runs import (
     ATTEMPT_SECONDS,
@@ -85,10 +86,11 @@ async def execute(delivery: Delivery) -> None:
 
 
 async def run_claim(sessions, context, settings) -> None:
+    deadline = asyncio.get_running_loop().time() + ATTEMPT_SECONDS
     try:
         with phase("research_attempt"):
             async with (
-                asyncio.timeout(ATTEMPT_SECONDS),
+                asyncio.timeout_at(deadline),
                 worker_resources(settings) as resources,
             ):
                 retrieval, model, control, cache = resources
@@ -117,6 +119,18 @@ async def run_claim(sessions, context, settings) -> None:
                 )
                 state = await run_graph(context.request, runtime)
                 await progress("verifying")
+                if model is not None and state["documents"].excerpts:
+                    state["narrative"] = await research_narrative(
+                        sessions,
+                        context.scope,
+                        context.request.query,
+                        state["targets"],
+                        state["documents"].excerpts,
+                        model,
+                        seconds=min(
+                            20, deadline - asyncio.get_running_loop().time() - 8
+                        ),
+                    )
                 async with sessions() as db:
                     await progress("saving")
                     completed = await complete(db, context, runtime, state)

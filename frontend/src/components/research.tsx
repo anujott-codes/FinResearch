@@ -34,6 +34,7 @@ export function Research() {
   const [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
+  const [pdfOnly, setPdfOnly] = useState(false);
   const [error, setError] = useState<unknown>();
   const [ambiguous, setAmbiguous] = useState(false);
   const [canRetryJson, setCanRetryJson] = useState(false);
@@ -55,7 +56,9 @@ export function Research() {
     setAmbiguous(false);
     setCanRetryJson(false);
     setProgress(mode === "report" ? "Submitting report…" : "Checking the workspace…");
-    const body = { query: question };
+    const body = mode === "filing" && pdfOnly
+      ? { query: question, filters: { document_type: "uploaded_pdf" } }
+      : { query: question };
 
     try {
       if (mode === "report") {
@@ -102,16 +105,27 @@ export function Research() {
   function submit(event: FormEvent) { event.preventDefault(); void execute(); }
   const example = mode === "financial"
     ? `What was ${workspace.companies.includes("AAPL") ? "Apple's" : "Microsoft's"} revenue in FY${workspace.fiscal_years.at(-1)}?`
-    : mode === "filing" ? "What major business risks did the companies report?" : "Compare Apple and Microsoft revenue growth, profitability and major business risks between FY2022 and FY2024.";
-  const reportScope = workspace.companies.length === 2 && workspace.fiscal_years.includes(2022) && workspace.fiscal_years.includes(2024);
+    : mode === "filing" ? (pdfOnly ? "What are the main findings in the uploaded PDFs?" : "What major business risks did the companies report?")
+      : "Compare Apple and Microsoft revenue growth, profitability and major business risks between FY2022 and FY2024.";
+  const reportExample = workspace.companies.length === 2 && workspace.fiscal_years.length > 1
+    ? "Compare revenue, profitability, and growth trends across the selected fiscal years."
+    : "Compare financial performance across the selected workspace scope.";
+  const reportScope = workspace.companies.length > 1 || workspace.fiscal_years.length > 1;
+  const routeCode = error instanceof ApiError ? error.code : undefined;
+  function switchMode(next: Mode) {
+    setMode(next); setError(undefined); setResult(undefined); setAmbiguous(false); setCanRetryJson(false);
+  }
 
   return <section aria-labelledby="research-title">
     <div className="page-title compact"><div><h2 id="research-title">Research</h2><p>Ask a question within your workspace scope. Open a source to verify the answer.</p></div></div>
     <form className="composer panel" onSubmit={submit}>
       <fieldset><legend>Research mode</legend><div className="mode-picker">{modes.map(item =>
         <label key={item.id}><input type="radio" name="mode" checked={mode === item.id} disabled={busy} onChange={() => {
-          setMode(item.id); setError(undefined); setResult(undefined); setAmbiguous(false); setCanRetryJson(false);
+          switchMode(item.id);
         }} />{item.label}</label>)}</div></fieldset>
+      {mode === "filing" && <label className="checks"><input type="checkbox" checked={pdfOnly} disabled={busy} onChange={event => {
+        setPdfOnly(event.target.checked); setError(undefined); setResult(undefined); setCanRetryJson(false);
+      }} /> Search uploaded PDFs only</label>}
       <label htmlFor="question">Research question</label>
       <textarea id="question" name="query" required maxLength={1000} rows={3} value={query} onChange={event => {
         setQuery(event.target.value); setAmbiguous(false); setCanRetryJson(false);
@@ -119,7 +133,7 @@ export function Research() {
       <div className="actions">
         <button className="button" disabled={busy || admission.blocked || !query.trim() || ambiguous}>{modes.find(item => item.id === mode)?.action}</button>
         {(mode !== "report" || reportScope) && <button className="button secondary" type="button" disabled={busy} onClick={() => {
-          setQuery(example); setAmbiguous(false); setCanRetryJson(false);
+          setQuery(mode === "report" ? reportExample : example); setAmbiguous(false); setCanRetryJson(false);
         }}>Use example</button>}
         {busy && mode !== "report" && <button className="button secondary" type="button" onClick={() => {
           controller.current?.abort(); controller.current = null; setBusy(false); setProgress("");
@@ -131,7 +145,12 @@ export function Research() {
     {progress && <Pending>{progress}</Pending>}
     {admission.blocked && <Pending>Try again after {admission.time.toLocaleTimeString()}.</Pending>}
     {error ? <Failure error={error} /> : null}
+    {routeCode === "use_research" && <button className="button secondary" type="button" onClick={() => switchMode("report")}>Switch to comparative report</button>}
+    {routeCode === "use_query" && <div className="actions">
+      <button className="button secondary" type="button" onClick={() => switchMode("financial")}>Switch to financial question</button>
+      <button className="button secondary" type="button" onClick={() => switchMode("filing")}>Switch to filing Q&amp;A</button>
+    </div>}
     {result?.kind === "research" && <ResearchResult workspaceId={workspace.id} answer={result.answer} />}
-    {result?.kind === "filing" && <FilingAnswer workspaceId={workspace.id} answer={result.answer} />}
+    {result?.kind === "filing" && <FilingAnswer workspaceId={workspace.id} answer={result.answer} pdfOnly={pdfOnly} />}
   </section>;
 }

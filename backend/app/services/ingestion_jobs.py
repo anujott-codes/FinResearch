@@ -59,6 +59,7 @@ def relevant_jobs():
 
 def published_document():
     return and_(
+        Document.deletion_started_at.is_(None),
         Document.published_config.is_not(None),
         or_(
             Document.document_type == "uploaded_pdf",
@@ -149,6 +150,7 @@ async def prepare(
                     Document.workspace_id == workspace.id,
                     Document.document_type == "uploaded_pdf",
                     Document.status == "uploaded",
+                    Document.deletion_started_at.is_(None),
                 )
             )
         )
@@ -221,33 +223,35 @@ async def summaries(
             )
         )
     ).all()
-    result = {}
-    for job, ticker in rows:
-        result[job.id] = JobSummary(
-            id=job.id,
-            workspace_id=job.workspace_id,
-            kind=job.kind,
-            ticker=ticker,
-            fiscal_year=job.fiscal_year,
-            pdf_id=job.pdf_id,
-            document_id=job.document_id,
-            status=job.status,
-            attempts=job.attempts,
-            created_at=job.created_at,
-            updated_at=job.updated_at,
-            started_at=job.started_at,
-            finished_at=job.finished_at,
-            next_attempt_at=job.next_attempt_at if job.status == "queued" else None,
-            error_code=job.error_code
-            or (
-                "pending_publication"
-                if job.status == "queued" and job.published_at is None
-                else None
-            ),
-            missing_metrics=job.coverage.get("missing_metrics", []),
-            conflict_warnings=job.coverage.get("conflict_warnings", []),
-        )
+    result = {job.id: summarize(job, ticker) for job, ticker in rows}
     return [result[job_id] for job_id in ids if job_id in result]
+
+
+def summarize(job: IngestionJob, ticker: str | None) -> JobSummary:
+    return JobSummary(
+        id=job.id,
+        workspace_id=job.workspace_id,
+        kind=job.kind,
+        ticker=ticker,
+        fiscal_year=job.fiscal_year,
+        pdf_id=job.pdf_id,
+        document_id=job.document_id,
+        status=job.status,
+        attempts=job.attempts,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+        started_at=job.started_at,
+        finished_at=job.finished_at,
+        next_attempt_at=job.next_attempt_at if job.status == "queued" else None,
+        error_code=job.error_code
+        or (
+            "pending_publication"
+            if job.status == "queued" and job.published_at is None
+            else None
+        ),
+        missing_metrics=job.coverage.get("missing_metrics", []),
+        conflict_warnings=job.coverage.get("conflict_warnings", []),
+    )
 
 
 async def mark_published(db: AsyncSession, dispatch: Dispatch) -> None:

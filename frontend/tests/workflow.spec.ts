@@ -5,15 +5,16 @@ import { expect, test, type Page } from "@playwright/test";
 const password = "fixture-example-password";
 const repository = path.resolve(process.cwd(), "..");
 const compose = [
-  "compose", "--project-name", "finresearch-m7", "--env-file", ".env.demo.example",
+  "compose", "--project-name", process.env.M7_COMPOSE_PROJECT || "finresearch-m7", "--env-file", ".env.demo.example",
   "-f", "docker-compose.yml", "-f", "compose.demo.yml", "--profile", "ingestion", "--profile", "storage",
 ];
 const fixtureControl = "/tmp/finresearch-demo-control";
 
-function workerControl(operation: "hold" | "status" | "release") {
-  const args = operation === "hold" ? ["touch", fixtureControl]
-    : operation === "status" ? ["cat", fixtureControl] : ["rm", "-f", fixtureControl];
-  return execFileSync("docker", [...compose, "exec", "-T", "research", ...args], { cwd: repository, encoding: "utf8" }).trim();
+function workerControl(operation: "hold" | "status" | "release", worker: "research" | "ingestion" = "research") {
+  const file = worker === "research" ? fixtureControl : "/tmp/finresearch-demo-ingestion-control";
+  const args = operation === "hold" ? ["touch", file]
+    : operation === "status" ? ["cat", file] : ["rm", "-f", file];
+  return execFileSync("docker", [...compose, "exec", "-T", worker, ...args], { cwd: repository, encoding: "utf8" }).trim();
 }
 
 async function register(page: Page, type: string) {
@@ -53,9 +54,25 @@ test("authentication, filings, figures and a durable comparative report", async 
   await page.getByRole("checkbox", { name: /Select research-notes.pdf/ }).check();
   await expect(page.getByRole("button", { name: "Index selected PDFs" })).toBeDisabled();
 
-  await page.getByRole("button", { name: "Import SEC filings" }).click();
+  const documentTable = page.getByRole("region", { name: "Workspace documents" });
+  const holdIngestion = process.env.M7_WORKER_CONTROL === "1";
+  if (holdIngestion) workerControl("hold", "ingestion");
+  try {
+    await page.getByRole("button", { name: "Import SEC filings" }).click();
+    if (holdIngestion) {
+      await expect.poll(() => workerControl("status", "ingestion")).toBe("held");
+      await expect(documentTable.getByText("Processing", { exact: true })).toHaveCount(1);
+      await expect(documentTable.getByText("Queued", { exact: true })).toHaveCount(5);
+      await page.reload();
+      await expect(documentTable.getByText("Processing", { exact: true })).toHaveCount(1);
+      await expect(documentTable.getByText("Queued", { exact: true })).toHaveCount(5);
+    }
+  } finally {
+    if (holdIngestion) workerControl("release", "ingestion");
+  }
   await expect(page.getByText("Succeeded", { exact: true })).toHaveCount(6, { timeout: 90_000 });
-  await expect(page.getByRole("region", { name: "Workspace documents" })).toContainText("MSFT FY2024 10-K");
+  await expect(documentTable.getByText("Indexed", { exact: true })).toHaveCount(6);
+  await expect(documentTable).toContainText("MSFT FY2024 10-K");
 
   const second = await context.newPage();
   await Promise.all([page.reload(), second.goto(`${base}/research`)]);
@@ -93,11 +110,25 @@ test("authentication, filings, figures and a durable comparative report", async 
   await page.getByRole("button", { name: "Retry without live updates" }).click();
   await expect(page.getByText(/Synthetic FY2024 fixture risk:/)).toBeVisible();
 
+  await page.getByRole("radio", { name: "Comparative report" }).check();
+  for (const [question, unsupported] of [
+    ["Compare Apple and Microsoft's EPS and major business risks in FY2024.", "EPS"],
+    ["Compare Apple and Tesla's financial performance in FY2024.", "Tesla"],
+  ]) {
+    await page.getByLabel("Research question").fill(question);
+    await page.getByRole("button", { name: "Generate report" }).click();
+    await expect(page.locator("main").getByRole("alert")).toContainText(unsupported);
+    await expect(page.getByLabel("Research question")).toHaveValue(question);
+    await expect(page).toHaveURL(/\/research$/);
+  }
+
   const useHold = process.env.M7_WORKER_CONTROL === "1";
   if (useHold) workerControl("hold");
   try {
     await page.getByRole("radio", { name: "Comparative report" }).check();
-    await page.getByRole("button", { name: "Use example" }).click();
+    await page.getByLabel("Research question").fill(
+      "Generate a comparative financial research report for Apple and Microsoft from FY2022 to FY2024, covering revenue, net income, profitability, and growth trends.",
+    );
     // Admit the first request normally and simulate a lost response in the browser.
     let originalKey: string | undefined;
     await page.route("**/api/v1/workspaces/*/research", async route => {
@@ -142,7 +173,11 @@ test("authentication, filings, figures and a durable comparative report", async 
     await page.goto(runUrl);
     await page.getByRole("link", { name: "Open report" }).click({ timeout: 70_000 });
     const reportUrl = page.url();
-    await expect(page.getByRole("heading", { name: "Comparative SEC research report" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "AAPL and MSFT · FY2022–FY2024" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Executive summary" })).toBeVisible();
+    await expect(page.getByRole("figure", { name: "Revenue trend line chart", exact: true })).toBeVisible();
+    await expect(page.getByRole("figure", { name: "Revenue trend line chart", exact: true }).locator("canvas"))
+      .toHaveJSProperty("width", 330);
     await expect(page.getByRole("region", { name: "Exact financial values" })).toContainText("Revenue");
     await page.getByRole("button", { name: "Inspect source 1" }).first().click();
     await expect(page.getByRole("link", { name: "Open SEC filing", exact: false })).toBeVisible();
@@ -162,6 +197,26 @@ test("authentication, filings, figures and a durable comparative report", async 
 
     await page.getByRole("link", { name: "History", exact: true }).click();
     await expect(page.getByRole("link", { name: "Open report" })).toHaveCount(1);
+    await page.getByRole("link", { name: "Open report" }).click();
+    await expect(page.getByRole("heading", { name: "Multi-year trends" })).toBeVisible();
+
+    for (const risks of [false, true]) {
+      await page.goto(`${base}/research`);
+      await page.getByRole("radio", { name: "Comparative report" }).check();
+      await page.getByLabel("Research question").fill(risks
+        ? "Compare the major business risks and financial performance of Apple and Microsoft in FY2024."
+        : "Compare Apple and Microsoft's financial performance in FY2024.");
+      await page.getByRole("button", { name: "Generate report" }).click();
+      await page.getByRole("link", { name: "Open report" }).click({ timeout: 45_000 });
+      await expect(page.getByRole("figure", { name: "Revenue comparison bar chart", exact: true })).toBeVisible();
+      await expect(page.getByRole("region", { name: "Exact financial values" })).toContainText("245,122,000,000");
+      if (risks) {
+        await expect(page.getByRole("heading", { name: "Business risks" })).toBeVisible();
+        await expect(page.getByText(/company discloses potential operational interruptions/)).toHaveCount(2);
+      }
+    }
+    await page.getByRole("link", { name: "History", exact: true }).click();
+    await expect(page.getByRole("link", { name: "Open report" })).toHaveCount(3);
     const stranger = await browser.newContext();
     const foreign = await stranger.newPage();
     await register(foreign, "foreign");
@@ -185,6 +240,55 @@ test("authentication, filings, figures and a durable comparative report", async 
   } finally {
     if (useHold) workerControl("release");
   }
+});
+
+test("private PDF indexing, cited answer, and deletion", async ({ page }) => {
+  test.skip(process.env.M7_PRIVATE_PDF !== "1", "Use the fixture stack with both private PDF flags enabled.");
+  await register(page, "pdf-owner");
+  const base = await createWorkspace(page, "Private PDF lifecycle");
+  const textPDF = execFileSync("docker", [...compose, "exec", "-T", "api", "python", "-c",
+    "import sys; from m3_support import text_pdf; sys.stdout.buffer.write(text_pdf())"], { cwd: repository });
+  const table = page.getByRole("region", { name: "Workspace documents" });
+  async function uploadAndIndex(name: string, buffer: Buffer) {
+    await page.getByLabel("PDF file", { exact: false }).setInputFiles({ name, mimeType: "application/pdf", buffer });
+    await page.getByRole("button", { name: "Upload PDF" }).click();
+    await table.getByRole("checkbox", { name: `Select ${name} for hosted ingestion` }).check();
+    await page.getByRole("checkbox", { name: /Allow hosted processing/ }).check();
+    await page.getByRole("button", { name: "Index selected PDFs" }).click();
+  }
+
+  await uploadAndIndex("fixture-notes.pdf", textPDF);
+  const row = table.getByRole("row", { name: /fixture-notes.pdf/ });
+  await expect(row.getByText("Indexed", { exact: true })).toBeVisible({ timeout: 40_000 });
+  await uploadAndIndex("unreadable.pdf", Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"));
+  const failed = table.getByRole("row", { name: /unreadable.pdf/ });
+  await expect(failed.getByText("Failed", { exact: true })).toBeVisible();
+  await expect(failed).toContainText("Upload an unlocked, readable copy");
+
+  async function ask() {
+    await page.goto(`${base}/research`);
+    await page.getByRole("radio", { name: "Filing Q&A" }).check();
+    await page.getByRole("checkbox", { name: "Search uploaded PDFs only" }).check();
+    await page.getByLabel("Research question").fill("What text is on the first page of the PDF?");
+    await page.getByRole("button", { name: "Ask about filings" }).click();
+    await expect(page.getByRole("heading", { name: "PDF answer" })).toBeVisible();
+  }
+  await ask();
+  await expect(page.getByText(/Private PDF fixture text on page one/)).toBeVisible();
+  await page.getByRole("button", { name: "Inspect source 1" }).click();
+  await expect(page.getByRole("complementary")).toContainText("fixture-notes.pdf");
+  await expect(page.getByRole("complementary")).toContainText("Page 1");
+
+  await page.getByRole("link", { name: "Documents", exact: true }).click();
+  await row.getByRole("button", { name: "Delete fixture-notes.pdf" }).click();
+  await page.getByRole("dialog", { name: "Delete fixture-notes.pdf?" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Delete fixture-notes.pdf" }).click();
+  await page.getByRole("dialog", { name: "Delete fixture-notes.pdf?" }).getByRole("button", { name: "Delete PDF" }).click();
+  await expect(row).toHaveCount(0);
+  await ask();
+  await expect(page.getByText(/indexed PDFs did not provide enough evidence/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Inspect source 1" })).toHaveCount(0);
 });
 
 test("financial admission enforces a cooldown independent of the filing quota", async ({ page }) => {

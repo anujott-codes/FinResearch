@@ -59,14 +59,14 @@ class Plan(StrictModel):
 
 
 class ExcerptChoice(StrictModel):
-    target_id: Annotated[int, Field(strict=True, ge=1, le=60)]
+    target_id: Annotated[int, Field(strict=True, ge=1, le=66)]
     excerpt_ids: Annotated[
         list[Annotated[int, Field(strict=True, ge=1, le=100)]], Field(max_length=3)
     ]
 
 
 class ExcerptSelection(StrictModel):
-    choices: Annotated[list[ExcerptChoice], Field(max_length=6)]
+    choices: Annotated[list[ExcerptChoice], Field(max_length=12)]
 
 
 class Target(StrictModel):
@@ -75,6 +75,7 @@ class Target(StrictModel):
     year: int
     metric: NumericalMetric | Literal["document"]
     start_year: int | None = None
+    document_topic: Literal["risk", "business"] | None = None
 
 
 class Gap(StrictModel):
@@ -131,6 +132,26 @@ class Excerpt(StrictModel):
     citation_id: UUID
 
 
+class NarrativeClaim(StrictModel):
+    text: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=420)
+    ]
+    excerpt_ids: Annotated[
+        list[Annotated[int, Field(strict=True, ge=1, le=36)]],
+        Field(min_length=1, max_length=4),
+    ]
+
+
+class NarrativeDraft(StrictModel):
+    claims: Annotated[list[NarrativeClaim], Field(max_length=8)]
+
+
+class NarrativeReview(StrictModel):
+    accepted_ids: Annotated[
+        list[Annotated[int, Field(strict=True, ge=1, le=8)]], Field(max_length=8)
+    ]
+
+
 class EvidenceResult(StrictModel):
     outcome: Outcome
     targets: list[Target]
@@ -175,8 +196,31 @@ class ChartSeries(StrictModel):
 
 
 class ReportSection(StrictModel):
-    title: Literal["Financial comparison", "Filing evidence"]
+    title: Literal[
+        "Executive summary",
+        "Financial comparison",
+        "Growth and profitability",
+        "Multi-year trends",
+        "Filing evidence",
+        "Business performance",
+        "Business risks",
+        "Comparative findings",
+    ]
     target_ids: list[int]
+
+
+class ReportFinding(StrictModel):
+    section: Literal[
+        "Executive summary",
+        "Growth and profitability",
+        "Multi-year trends",
+        "Business performance",
+        "Business risks",
+        "Comparative findings",
+    ]
+    text: str
+    target_ids: list[int]
+    citation_ids: list[UUID]
 
 
 class ReportContent(StrictModel):
@@ -190,6 +234,7 @@ class ReportContent(StrictModel):
     chart_series: list[ChartSeries]
     excerpts: list[Excerpt]
     gaps: list[Gap]
+    findings: list[ReportFinding] = Field(default_factory=list)
 
 
 class ResearchRunResponse(StrictModel):

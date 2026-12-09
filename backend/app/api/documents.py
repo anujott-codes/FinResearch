@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from python_multipart.multipart import parse_options_header
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
@@ -12,6 +12,8 @@ from app.api.dependencies import Database, Limit, Offset, Owner, Storage
 from app.schemas.documents import DocumentList, DocumentResponse
 from app.services import documents
 from app.services.documents import PDF_SIZE_LIMIT, InvalidUpload
+from app.services.ingestion_errors import IngestionError
+from app.services.storage import StorageUnavailable
 from app.services.workspaces import require_active_workspace
 
 router = APIRouter(prefix="/api/v1/workspaces", tags=["documents"])
@@ -133,7 +135,7 @@ async def upload_pdf(
 
 
 @router.get("/{workspace_id}/documents")
-async def list_uploaded(
+async def list_documents(
     workspace_id: UUID,
     owner_id: Owner,
     db: Database,
@@ -142,6 +144,21 @@ async def list_uploaded(
     offset: Offset = 0,
 ) -> DocumentList:
     response.headers["Cache-Control"] = "no-store"
-    return DocumentList(
-        items=await documents.list_documents(db, owner_id, workspace_id, limit, offset)
-    )
+    return await documents.list_documents(db, owner_id, workspace_id, limit, offset)
+
+
+@router.delete("/{workspace_id}/documents/{document_id}", status_code=204)
+async def delete_pdf(
+    workspace_id: UUID,
+    document_id: UUID,
+    owner_id: Owner,
+    db: Database,
+    storage: Storage,
+) -> Response:
+    try:
+        await documents.delete_pdf(db, owner_id, workspace_id, document_id, storage)
+    except documents.PDFNotFound:
+        raise HTTPException(404, "Private PDF not found") from None
+    except (IngestionError, StorageUnavailable):
+        raise HTTPException(503, {"code": "pdf_cleanup_pending"}) from None
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})

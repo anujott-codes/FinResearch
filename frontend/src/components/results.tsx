@@ -8,10 +8,12 @@ import { Status, Table } from "./ui";
 
 type Reference = (id: string) => ReactNode;
 
-export function FilingAnswer({ workspaceId, answer }: { workspaceId: string; answer: Answer }) {
+export function FilingAnswer({ workspaceId, answer, pdfOnly }: { workspaceId: string; answer: Answer; pdfOnly: boolean }) {
   return <EvidenceDesk key={answer.citations.map(item => item.evidence_id).join(":")} workspaceId={workspaceId} citations={answer.citations}>
-    {reference => <section className="panel result"><h3>Filing answer</h3>
-      {answer.status === "insufficient_evidence" ? <p>The selected filings did not provide enough evidence. Try a narrower question or import more filings within scope.</p>
+    {reference => <section className="panel result"><h3>{pdfOnly ? "PDF answer" : "Filing answer"}</h3>
+      {answer.status === "insufficient_evidence" ? <p>{pdfOnly
+        ? "The indexed PDFs did not provide enough evidence for this question."
+        : "The selected filings did not provide enough evidence. Try a narrower question or import more filings within scope."}</p>
         : <ol className="result-list">{answer.statements.map((item, index) => <li key={index}>
           <p>{item.text} <span className="references">{[...new Set(item.supports.map(support => support.evidence_id))].map(reference)}</span></p>
         </li>)}</ol>}

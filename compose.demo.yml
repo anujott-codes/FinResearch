@@ -16,8 +16,8 @@ x-backend: &backend
     INGESTION_ENABLED: "true"
     SEC_USER_AGENT: ${SEC_USER_AGENT:-FinResearch fixture demo (local@example.invalid)}
     GEMINI_API_KEY: ${GEMINI_API_KEY:-fixture-only}
-    ALLOW_HOSTED_PRIVATE_PDFS: "false"
-    ALLOW_HOSTED_PRIVATE_QA: "false"
+    ALLOW_HOSTED_PRIVATE_PDFS: ${ALLOW_HOSTED_PRIVATE_PDFS:-false}
+    ALLOW_HOSTED_PRIVATE_QA: ${ALLOW_HOSTED_PRIVATE_QA:-false}
     INGESTION_BROKER_URL: redis://redis:6379/0
     INGESTION_CACHE_URL: redis://redis:6379/1
     CHROMA_URL: http://chroma:8000

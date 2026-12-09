@@ -82,9 +82,13 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Start the fixture deployment
         working-directory: .
+        env:
+          ALLOW_HOSTED_PRIVATE_PDFS: "true"
+          ALLOW_HOSTED_PRIVATE_QA: "true"
         run: |
           docker compose --project-name finresearch-m7 --env-file .env.demo.example -f docker-compose.yml -f compose.demo.yml --profile ingestion --profile storage up -d --build --wait
           docker compose --project-name finresearch-m7 --env-file .env.demo.example -f docker-compose.yml -f compose.demo.yml --profile ingestion --profile storage exec -T nginx nginx -t
       - run: npm run test:e2e
         env:
           M7_WORKER_CONTROL: "1"
+          M7_PRIVATE_PDF: "1"

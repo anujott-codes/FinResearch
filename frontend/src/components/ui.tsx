@@ -37,6 +37,7 @@ const states: Record<string, string> = {
   failed: "Failed", queued: "Queued", not_requested: "Awaiting ingestion", indexed: "Indexed",
   succeeded: "Succeeded", running: "Running", completed: "Completed",
   complete: "Complete", insufficient_evidence: "Insufficient evidence", uploaded: "Uploaded",
+  cleanup_pending: "Cleanup pending",
 };
 
 export function Status({ value }: { value: string }) {

@@ -118,6 +118,8 @@ tbody a { display: inline-flex; align-items: center; min-height: 44px; text-deco
 .source-index { color: var(--blue); font-weight: 650; }
 .citation { color: var(--blue); background: var(--wash); min-width: 44px; min-height: 44px; padding: 2px 7px; border-radius: 4px; border: 1px solid var(--line); margin: 2px; font-weight: 650; }
 .result-list { list-style: decimal; padding-left: 20px; }
+.report-findings { list-style: disc; padding-left: 20px; }
+.report-findings li + li { margin-top: 8px; }
 .result p, .source-pane p, .source-pane blockquote { max-width: 70ch; }
 .gaps { margin-top: 14px; }
 .gaps ul { list-style: disc; padding-left: 20px; }
@@ -126,6 +128,8 @@ tbody a { display: inline-flex; align-items: center; min-height: 44px; text-deco
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 12px; margin: 14px 0; }
 .chart { background: var(--canvas); border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
 .chart figcaption { font-weight: 650; }
+.trend-plot { display: block; width: 100%; height: auto; }
+.trend-years { display: flex; justify-content: space-between; padding: 0 4% 8px; font-size: .875rem; }
 .chart-plot { position: relative; display: flex; height: 105px; margin: 12px 0 28px; }
 .zero-line { position: absolute; left: 0; right: 0; border-top: 1px solid var(--control); }
 .bar-group { display: flex; flex: 1; justify-content: center; position: relative; gap: 4px; }

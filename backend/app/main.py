@@ -184,4 +184,7 @@ async def research_not_found(request: Request, exc: ResearchNotFound) -> JSONRes
 async def research_route_mismatch(
     request: Request, exc: ResearchRouteMismatch
 ) -> JSONResponse:
-    return JSONResponse(status_code=422, content={"detail": {"code": exc.code}})
+    detail = {"code": exc.code}
+    if exc.unsupported_items:
+        detail["unsupported_items"] = exc.unsupported_items
+    return JSONResponse(status_code=422, content={"detail": detail})

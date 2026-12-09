@@ -50,7 +50,14 @@ def test_m2_pdf_survives_m3_round_trip(auth_env, database_url, pdf_bytes):
         async with api_client() as client:
             response = await client.get(f"{path}/documents", headers=owner)
             assert response.json() == {
-                "items": [{**pdf, "ingestion_status": "not_requested"}]
+                "items": [
+                    {
+                        **pdf,
+                        "ingestion_status": "not_requested",
+                        "deletion_started_at": None,
+                    }
+                ],
+                "jobs": [],
             }
             assert (await client.delete(path, headers=owner)).status_code == 204
 

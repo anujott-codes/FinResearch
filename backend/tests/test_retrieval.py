@@ -241,6 +241,11 @@ def test_retrieval_body_limit_applies_before_dependencies(route, monkeypatch):
     monkeypatch.setattr("app.api.retrieval.search_documents", search)
     monkeypatch.setattr("app.api.retrieval.answer_question", ask)
 
+    async def query_resources(*args):
+        return configured()
+
+    monkeypatch.setattr("app.api.retrieval.resources", query_resources)
+
     async def run():
         url = f"/api/v1/workspaces/{uuid4()}/{route}"
         headers = {"Content-Type": "application/json"}

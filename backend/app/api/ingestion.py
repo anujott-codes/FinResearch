@@ -36,10 +36,15 @@ async def start(
     workspace = await lock_workspace(db, owner_id, workspace_id)
     body = body or IngestRequest()
     if (
+        settings is not None
+        and body.document_ids
+        and not settings.allow_hosted_private_pdfs
+    ):
+        raise HTTPException(503, {"code": "private_pdf_embeddings_disabled"})
+    if (
         settings is None
         or not settings.gemini_api_key.get_secret_value().strip()
         or (body.include_sec and not settings.sec_user_agent)
-        or (body.document_ids and not settings.allow_hosted_private_pdfs)
     ):
         raise HTTPException(503, "Ingestion unavailable for requested targets")
     try:

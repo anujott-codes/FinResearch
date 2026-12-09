@@ -1,5 +1,6 @@
 from collections import defaultdict
 from datetime import datetime
+from decimal import Decimal, localcontext
 from uuid import UUID, uuid4
 
 from pydantic import TypeAdapter
@@ -23,13 +24,17 @@ from app.schemas.research import (
     ChunkCitation,
     Citation,
     ComparisonCell,
+    Excerpt,
     FactCitation,
+    FinancialValue,
     ReportContent,
+    ReportFinding,
     ReportSection,
     ResearchReport,
     ResearchRunResponse,
+    Target,
 )
-from app.services.calculations import fact_keys
+from app.services.calculations import CALCULATION_CONTEXT, fact_keys
 from app.services.financial_facts import CONCEPTS
 from app.services.ingestion_jobs import published_document
 from app.services.research_errors import InvalidResearchOutput, ResearchNotFound
@@ -111,6 +116,119 @@ def parts(state: ResearchState):
     )
 
 
+METRIC_LABELS = {
+    "revenue": "revenue",
+    "net_income": "net income",
+    "operating_income": "operating income",
+    "total_assets": "total assets",
+    "total_liabilities": "total liabilities",
+    "revenue_yoy": "year-over-year revenue growth",
+    "net_profit_margin": "net profit margin",
+    "operating_margin": "operating margin",
+    "revenue_cagr": "revenue CAGR",
+}
+
+
+def report_findings(
+    state: ResearchState,
+    targets: list[Target],
+    values: dict[int, FinancialValue],
+    excerpts: list[Excerpt],
+) -> list[ReportFinding]:
+    findings = []
+    by_key = {
+        (target.metric, target.year, target.ticker): values[target.id]
+        for target in targets
+        if target.id in values
+    }
+    tickers = sorted({target.ticker for target in targets})
+    years = sorted({target.year for target in targets})
+    metrics = dict.fromkeys(
+        target.metric for target in targets if target.metric != "document"
+    )
+
+    def add(section, text, *sources):
+        findings.append(
+            ReportFinding(
+                section=section,
+                text=text,
+                target_ids=list(dict.fromkeys(source.target_id for source in sources)),
+                citation_ids=list(
+                    dict.fromkeys(
+                        citation
+                        for source in sources
+                        for citation in (
+                            [source.citation_id]
+                            if isinstance(source, Excerpt)
+                            else source.citation_ids
+                        )
+                    )
+                ),
+            )
+        )
+
+    with localcontext(CALCULATION_CONTEXT):
+        for metric in metrics:
+            label = METRIC_LABELS[metric]
+            latest = years[-1]
+            same_year = [by_key.get((metric, latest, ticker)) for ticker in tickers]
+            if len(tickers) == 2 and (left := same_year[0]) and (right := same_year[1]):
+                delta = Decimal(left.value) - Decimal(right.value)
+                section = (
+                    "Growth and profitability"
+                    if left.unit == "percent"
+                    else "Executive summary"
+                    if metric == "revenue"
+                    else "Comparative findings"
+                )
+                if not delta:
+                    text = f"{tickers[0]} and {tickers[1]} reported equal {label} in FY{latest}."
+                else:
+                    higher, lower = tickers if delta > 0 else reversed(tickers)
+                    amount = (
+                        f"{abs(delta):,.4f} percentage points"
+                        if left.unit == "percent"
+                        else f"{abs(delta):,f} USD"
+                    )
+                    text = f"{higher} led {lower} in {label} by {amount} in FY{latest}."
+                add(section, text, left, right)
+            if len(years) > 1 and metric != "revenue_cagr":
+                for ticker in tickers:
+                    start = by_key.get((metric, years[0], ticker))
+                    end = by_key.get((metric, latest, ticker))
+                    if not start or not end:
+                        continue
+                    first, last = Decimal(start.value), Decimal(end.value)
+                    if first == last:
+                        text = f"{ticker} {label} ended FY{latest} at the same level as FY{years[0]}."
+                    else:
+                        direction = "rose" if last > first else "fell"
+                        suffix = "%" if end.unit == "percent" else " USD"
+                        text = (
+                            f"{ticker} {label} {direction} from {first:,f}{suffix} "
+                            f"in FY{years[0]} to {last:,f}{suffix} in FY{latest}."
+                        )
+                    add("Multi-year trends", text, start, end)
+
+    by_id = {target.id: target for target in targets}
+    for claim in state.get("narrative", []):
+        sources = [excerpts[ident - 1] for ident in claim.excerpt_ids]
+        scopes = sorted(
+            {
+                (by_id[item.target_id].ticker, by_id[item.target_id].year)
+                for item in sources
+            }
+        )
+        topic = by_id[sources[0].target_id].document_topic
+        scope_label = " and ".join(f"{ticker} FY{year}" for ticker, year in scopes)
+        add(
+            "Business risks" if topic == "risk" else "Business performance",
+            f"{scope_label}. {claim.text}",
+            *sources,
+        )
+    return findings
+
+
 def build_report(state: ResearchState) -> tuple[ReportContent, list[Citation]]:
     citations = references(state)
     remapped = {citation.id: uuid4() for citation in citations}
@@ -151,29 +269,78 @@ def build_report(state: ResearchState) -> tuple[ReportContent, list[Citation]]:
         series[target.ticker, target.metric].append(cell)
     excerpts = [
         excerpt.model_copy(update={"citation_id": remapped[excerpt.citation_id]})
-        for excerpt in sorted(
-            state["documents"].excerpts, key=lambda item: item.target_id
-        )
+        for excerpt in state["documents"].excerpts
     ]
     used = {ident for value in values.values() for ident in value.citation_ids}
     used.update(excerpt.citation_id for excerpt in excerpts)
     if used != {citation.id for citation in snapshots}:
         raise InvalidResearchOutput
+    targets = state["targets"]
+    findings = report_findings(state, targets, values, excerpts)
+    numeric = [target.id for target in targets if target.metric != "document"]
+    sections = [
+        ("Executive summary", [target.id for target in targets]),
+        ("Financial comparison", numeric),
+        (
+            "Growth and profitability",
+            [
+                target.id
+                for target in targets
+                if target.metric
+                in {
+                    "revenue_yoy",
+                    "net_profit_margin",
+                    "operating_margin",
+                    "revenue_cagr",
+                }
+            ],
+        ),
+        (
+            "Multi-year trends",
+            numeric if len({target.year for target in targets}) > 1 else [],
+        ),
+        (
+            "Business performance",
+            [target.id for target in targets if target.document_topic == "business"],
+        ),
+        (
+            "Business risks",
+            [target.id for target in targets if target.document_topic == "risk"],
+        ),
+        (
+            "Filing evidence",
+            [
+                target.id
+                for target in targets
+                if target.metric == "document" and not target.document_topic
+            ],
+        ),
+        (
+            "Comparative findings",
+            [
+                ident
+                for finding in findings
+                if finding.section == "Comparative findings"
+                for ident in finding.target_ids
+            ],
+        ),
+    ]
+    companies = " and ".join(sorted({target.ticker for target in targets}))
+    fiscal_years = sorted(
+        {target.year for target in targets}
+        | {target.start_year for target in targets if target.start_year is not None}
+    )
+    period = " and ".join(f"FY{year}" for year in fiscal_years)
+    if (
+        len(fiscal_years) == fiscal_years[-1] - fiscal_years[0] + 1
+        and len(fiscal_years) > 1
+    ):
+        period = f"FY{fiscal_years[0]}–FY{fiscal_years[-1]}"
     return ReportContent(
-        title="Comparative SEC research report",
+        title=f"{companies} · {period}",
         sections=[
-            ReportSection(title=title, target_ids=ids)
-            for title, ids in (
-                ("Financial comparison", [cell.target_id for cell in table]),
-                (
-                    "Filing evidence",
-                    [
-                        target.id
-                        for target in state["targets"]
-                        if target.metric == "document"
-                    ],
-                ),
-            )
+            ReportSection(title=title, target_ids=list(dict.fromkeys(ids)))
+            for title, ids in sections
             if ids
         ],
         targets=state["targets"],
@@ -191,6 +358,7 @@ def build_report(state: ResearchState) -> tuple[ReportContent, list[Citation]]:
             for (ticker, metric), cells in series.items()
         ],
         gaps=gaps,
+        findings=findings,
     ), snapshots
 
 

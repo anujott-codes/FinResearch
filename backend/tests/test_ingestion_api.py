@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from test_workspace_documents import api_client, create, register, upload
 from test_workspace_documents import storage as memory_storage  # noqa: F401
 
+from app.api.dependencies import get_storage_factory
 from app.api.ingestion import ingestion_settings
 from app.core.config import IngestionSettings
 from app.db.models import IngestionJob
@@ -71,6 +72,13 @@ def test_admission_scope_durability_and_expired_attempt(
                 job["status"] == "queued" and job["error_code"] == "pending_publication"
                 for job in jobs
             )
+            listing = (await client.get(f"{url}/documents", headers=owner)).json()
+            assert listing["items"] == []
+            assert {job["id"] for job in listing["jobs"]} == {job["id"] for job in jobs}
+            assert all(
+                job["status"] == "queued" and not job["document_available"]
+                for job in listing["jobs"]
+            )
             assert (
                 await client.get(f"/api/v1/jobs/{jobs[0]['id']}", headers=foreign)
             ).status_code == 404
@@ -102,6 +110,12 @@ def test_admission_scope_durability_and_expired_attempt(
             assert (await client.get(f"/api/v1/jobs/{job_id}", headers=owner)).json()[
                 "attempts"
             ] == 2
+            listing = (await client.get(f"{url}/documents", headers=owner)).json()
+            progressing = next(
+                job for job in listing["jobs"] if job["id"] == str(job_id)
+            )
+            assert progressing["status"] == "processing"
+            assert not progressing["document_available"]
             assert (await client.delete(url, headers=owner)).status_code == 204
 
     asyncio.run(run())
@@ -121,13 +135,13 @@ def test_private_pdf_opt_in_and_whole_request_validation(
             url = await create(client, owner)
             added = await upload(client, url, owner, pdf_bytes)
             pdf_id = added.json()["id"]
-            assert (
-                await client.post(
-                    f"{url}/ingest",
-                    headers=owner,
-                    json={"include_sec": False, "document_ids": [pdf_id]},
-                )
-            ).status_code == 503
+            blocked = await client.post(
+                f"{url}/ingest",
+                headers=owner,
+                json={"include_sec": False, "document_ids": [pdf_id]},
+            )
+            assert blocked.status_code == 503
+            assert blocked.json()["detail"]["code"] == "private_pdf_embeddings_disabled"
             configured_ingestion.allow_hosted_private_pdfs = True
             assert (
                 await client.post(
@@ -153,6 +167,80 @@ def test_private_pdf_opt_in_and_whole_request_validation(
             assert (await client.get(f"{url}/documents", headers=owner)).json()[
                 "items"
             ][0]["ingestion_status"] == "queued"
+            assert (await client.delete(url, headers=owner)).status_code == 204
+
+    asyncio.run(run())
+
+
+def test_delete_processing_pdf_recovers_after_storage_failure(
+    auth_env,
+    configured_ingestion,
+    pdf_bytes,
+    memory_storage,  # noqa: F811
+    monkeypatch,
+):
+    from app.db.models import Document
+    from app.workers import reconcile
+
+    async def run():
+        async def hold(_db, _messages):
+            return None
+
+        monkeypatch.setattr("app.api.ingestion.dispatch_jobs", hold)
+        monkeypatch.setattr(
+            reconcile, "open_storage", app.dependency_overrides[get_storage_factory]()
+        )
+        configured_ingestion.allow_hosted_private_pdfs = True
+        async with api_client() as client:
+            _, owner = await register(client)
+            _, foreign = await register(client)
+            url = await create(client, owner)
+            pdf = (await upload(client, url, owner, pdf_bytes)).json()
+            document_id = UUID(pdf["id"])
+            target = f"{url}/documents/{document_id}"
+            accepted = await client.post(
+                f"{url}/ingest",
+                headers=owner,
+                json={"include_sec": False, "document_ids": [pdf["id"]]},
+            )
+            assert accepted.status_code == 202
+            delivery = Dispatch(UUID(accepted.json()["jobs"][0]["id"]), 1)
+            async with app.state.session_factory() as db:
+                attempt = await claim(db, delivery)
+            active = (await client.get(f"{url}/documents", headers=owner)).json()
+            assert active["items"][0]["ingestion_status"] == "processing"
+            assert active["jobs"][0]["status"] == "processing"
+            assert (await client.delete(target, headers=foreign)).status_code == 404
+            assert (await client.delete(target)).status_code == 401
+
+            memory_storage.fail_delete_after = 0
+            response = await client.delete(target, headers=owner)
+            assert response.status_code == 503
+            assert response.json()["detail"]["code"] == "pdf_cleanup_pending"
+            listing = (await client.get(f"{url}/documents", headers=owner)).json()
+            assert listing["items"][0]["deletion_started_at"]
+            assert listing["jobs"] == []
+            assert len(memory_storage.objects) == 1
+            async with app.state.session_factory() as db:
+                with pytest.raises(LostAttempt):
+                    await guard(db, attempt)
+                await db.rollback()
+                with pytest.raises(LostAttempt):
+                    await claim(db, delivery)
+            assert (
+                await client.post(
+                    f"{url}/ingest",
+                    headers=owner,
+                    json={"include_sec": False, "document_ids": [pdf["id"]]},
+                )
+            ).status_code == 404
+
+            memory_storage.fail_delete_after = None
+            assert await reconcile.reconcile_pdf_deletions() == (1, 0)
+            assert not memory_storage.objects
+            async with app.state.session_factory() as db:
+                assert await db.get(Document, document_id) is None
+                assert await db.get(IngestionJob, delivery.job_id) is None
             assert (await client.delete(url, headers=owner)).status_code == 204
 
     asyncio.run(run())

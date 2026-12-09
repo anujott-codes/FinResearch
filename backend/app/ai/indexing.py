@@ -141,6 +141,14 @@ class ChromaIndex:
             "DELETE", f"/{collection_name(workspace_id)}", allow_missing=True
         )
 
+    async def delete_document(self, collection: UUID, document_id: UUID) -> None:
+        await self.request(
+            "POST",
+            f"/{collection}/delete",
+            allow_missing=True,
+            json={"where": {"document_id": str(document_id)}},
+        )
+
 
 async def delete_workspace_index(workspace_id: UUID) -> None:
     try:
@@ -149,3 +157,14 @@ async def delete_workspace_index(workspace_id: UUID) -> None:
         raise IngestionError("index_unavailable", retryable=True) from exc
     async with httpx.AsyncClient(timeout=10, trust_env=False) as http:
         await ChromaIndex(http, settings.chroma_url).delete(workspace_id)
+
+
+async def delete_document_index(collection: UUID, document_id: UUID) -> None:
+    try:
+        settings = ChromaSettings()
+    except ValueError as exc:
+        raise IngestionError("index_unavailable", retryable=True) from exc
+    async with httpx.AsyncClient(timeout=10, trust_env=False) as http:
+        await ChromaIndex(http, settings.chroma_url).delete_document(
+            collection, document_id
+        )

@@ -12,7 +12,7 @@ from m3_support import MANIFEST, TestEmbedder, fixture_response
 from app import main
 from app.ai.research_intent import risk_heading
 from app.api.dependencies import get_storage_factory
-from app.schemas.research import ExcerptSelection, Plan
+from app.schemas.research import ExcerptSelection, NarrativeDraft, NarrativeReview, Plan
 from app.schemas.retrieval import GeneratedAnswer
 from app.services.sec import SECClient
 from app.services.storage import StorageUnavailable, open_storage
@@ -27,6 +27,7 @@ __all__ = ["app", "celery_app"]
 production_resources = main.research_resources
 production_worker_clients = tasks.worker_clients
 production_worker_resources = research_tasks.worker_resources
+production_graph = research_tasks.run_graph
 
 
 class FixtureQueryEmbedder(TestEmbedder):
@@ -37,10 +38,16 @@ class FixtureQueryEmbedder(TestEmbedder):
         return vectors[0]
 
 
-def demo_sec_response(request: httpx.Request) -> httpx.Response:
+async def demo_sec_response(request: httpx.Request) -> httpx.Response:
     response = fixture_response(request)
     if response.headers.get("content-type") != "text/html":
         return response
+    control = Path("/tmp/finresearch-demo-ingestion-control")
+    if control.exists():
+        control.write_text("held")
+        async with asyncio.timeout(45):
+            while control.exists() and control.read_text() == "held":
+                await asyncio.sleep(0.1)
     year = next(row["year"] for row in MANIFEST if row["url"] == str(request.url))
     marker = (
         f'<h2 id="risk-factors">Item 1A. Risk Factors</h2>'
@@ -118,12 +125,6 @@ class FixtureResearch:
         await guard()
         question = payload["question"].lower()
         if "compare" in question:
-            control = Path(os.environ["M7_WORKER_CONTROL"])
-            if control.exists():
-                control.write_text("held")
-                async with asyncio.timeout(45):
-                    while control.exists() and control.read_text() == "held":
-                        await asyncio.sleep(0.1)
             return Plan(
                 intent="comparative",
                 companies=["AAPL", "MSFT"],
@@ -137,6 +138,23 @@ class FixtureResearch:
                 risks=True,
             )
         return Plan(intent="qualitative", companies=["MSFT"], years=[2024], risks=True)
+
+    async def draft(self, payload, guard):
+        await guard()
+        return NarrativeDraft(
+            claims=[
+                {
+                    "text": "The company discloses potential operational interruptions from service disruptions.",
+                    "excerpt_ids": [item["id"]],
+                }
+                for item in payload["excerpts"]
+                if "service disruptions" in item["text"]
+            ][:8]
+        )
+
+    async def review(self, payload, guard):
+        await guard()
+        return NarrativeReview(accepted_ids=[item["id"] for item in payload["claims"]])
 
     async def select(self, payload, guard):
         await guard()
@@ -185,9 +203,20 @@ async def research_resources(settings):
         yield fixture_retrieval(retrieval), FixtureResearch(), control, cache
 
 
+async def controlled_graph(request, runtime):
+    control = Path(os.environ["M7_WORKER_CONTROL"])
+    if control.exists():
+        control.write_text("held")
+        async with asyncio.timeout(45):
+            while control.exists() and control.read_text() == "held":
+                await asyncio.sleep(0.1)
+    return await production_graph(request, runtime)
+
+
 main.research_resources = api_resources
 tasks.worker_clients = ingestion_resources
 research_tasks.worker_resources = research_resources
+research_tasks.run_graph = controlled_graph
 celery_app.conf.include = [*celery_app.conf.include, "m7_demo"]
 
 app.dependency_overrides[get_storage_factory] = lambda: fixture_storage

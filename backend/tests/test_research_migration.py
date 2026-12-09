@@ -36,9 +36,12 @@ def test_seeded_m4_data_survives_research_downgrade_and_upgrade(auth_env):
                 await db.scalar(select(func.count()).select_from(FinancialFact)) >= 30
             )
 
+    # Seed through the current ORM, then check the same data at the historical
+    # revision before and after the upgrade.
+    workspace, chunk = asyncio.run(seed())
     try:
         command.downgrade(config, prior)
-        workspace, chunk = asyncio.run(seed())
+        asyncio.run(check(workspace, chunk))
         command.upgrade(config, "head")
         command.check(config)
         asyncio.run(check(workspace, chunk))

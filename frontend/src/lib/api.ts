@@ -13,8 +13,21 @@ export function message(error: unknown) {
   if (!(error instanceof ApiError)) return "The request could not finish. Check your connection and try again.";
   if (error.code === "background_disabled") return "Report generation is off in this environment.";
   if (error.code === "use_query") return "Try this question under Financial question or Filing Q&A.";
+  if (error.code === "use_research") return "This question requires a comparative report.";
+  if (error.code === "clarify_scope") return "Specify the companies and fiscal years for this question.";
+  if (error.code === "conflicting_filters") return "The requested scope conflicts with the selected filters.";
+  if (error.code === "unsupported_question") {
+    const detail = error.detail as { unsupported_items?: unknown };
+    const labels = Array.isArray(detail.unsupported_items) ? detail.unsupported_items.flatMap(item =>
+      item && (item.kind === "company" || item.kind === "metric") && typeof item.label === "string" ? [item.label] : [],
+    ) : [];
+    if (labels.length) return `Revise your question to remove unsupported items (${labels.join(", ")}).`;
+    return "Ask about supported financial metrics or evidence from the selected SEC filings.";
+  }
   if (error.code === "idempotency_conflict") return "This submission already has different input. Start a new report.";
   if (error.code === "stream_not_supported") return "Try again without live updates.";
+  if (error.code === "private_pdf_embeddings_disabled") return "Hosted PDF indexing is off. Ask an operator to enable it, then retry.";
+  if (error.code === "pdf_cleanup_pending") return "The PDF has been removed from future answers. Use Retry cleanup to finish deleting its stored data.";
   switch (error.status) {
     case 401: return "Your session has ended. Sign in to continue.";
     case 403: return "This request is unavailable from the current session.";

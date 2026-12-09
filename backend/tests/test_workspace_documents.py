@@ -162,7 +162,8 @@ def test_workspace_ownership_and_upload(auth_env, storage, pdf_bytes) -> None:
             no_bearer = await client.post(f"{url}/documents", content=b"must not parse")
             assert no_bearer.status_code == 401
             assert (await client.get(f"{url}/documents", headers=owner)).json() == {
-                "items": []
+                "items": [],
+                "jobs": [],
             }
 
             resp = await upload(client, url, owner, pdf_bytes)
@@ -193,7 +194,14 @@ def test_workspace_ownership_and_upload(auth_env, storage, pdf_bytes) -> None:
             assert (await client.get(url, headers=owner)).json() == patch.json()
             docs = await client.get(f"{url}/documents?limit=1&offset=1", headers=owner)
             assert docs.json() == {
-                "items": [{**metadata, "ingestion_status": "not_requested"}]
+                "items": [
+                    {
+                        **metadata,
+                        "ingestion_status": "not_requested",
+                        "deletion_started_at": None,
+                    }
+                ],
+                "jobs": [],
             }
 
             async with app.state.session_factory() as db:
@@ -250,7 +258,7 @@ def test_pagination_offset_boundaries(auth_env, storage, pdf_bytes) -> None:
                         route, headers=owner, params={"offset": offset}
                     )
                     assert response.status_code == 200
-                    assert response.json() == {"items": []}
+                    assert response.json()["items"] == []
                 for offset in (-1, "invalid"):
                     response = await client.get(
                         route, headers=owner, params={"offset": offset}
@@ -348,7 +356,8 @@ def test_storage_and_commit_failures_keep_reservations(
                     "detail": "Database unavailable"
                 }
             assert (await client.get(f"{url}/documents", headers=owner)).json() == {
-                "items": []
+                "items": [],
+                "jobs": [],
             }
             assert len(storage.objects) == 2
             workspace_id = UUID(url.split("/")[-1])

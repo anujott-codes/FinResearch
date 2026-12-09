@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.ingestion import IngestionState
+from app.schemas.ingestion import IngestionState, JobSummary
 
 
 class DocumentResponse(BaseModel):
@@ -22,6 +22,7 @@ class DocumentResponse(BaseModel):
 
 class UploadedDocumentItem(DocumentResponse):
     ingestion_status: IngestionState
+    deletion_started_at: datetime | None
 
 
 class FilingDocumentItem(BaseModel):
@@ -49,5 +50,10 @@ DocumentItem = Annotated[
 ]
 
 
+class DocumentJob(JobSummary):
+    document_available: bool
+
+
 class DocumentList(BaseModel):
     items: list[DocumentItem]
+    jobs: list[DocumentJob]

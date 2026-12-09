@@ -6,19 +6,26 @@ from datetime import UTC, datetime
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, or_, select, true
+from sqlalchemy import and_, delete, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from starlette.datastructures import UploadFile
 
-from app.db.models import Document, Workspace
+from app.ai.indexing import delete_document_index
+from app.db.models import Company, Document, IngestionJob, Workspace
 from app.schemas.documents import (
-    DocumentItem,
+    DocumentJob,
+    DocumentList,
     DocumentResponse,
     FilingDocumentItem,
     UploadedDocumentItem,
 )
-from app.services.ingestion_jobs import selected_pair
+from app.services.ingestion_jobs import (
+    refresh_workspace,
+    relevant_jobs,
+    selected_pair,
+    summarize,
+)
 from app.services.storage import StorageFactory
 from app.services.workspaces import (
     MAX_POSTGRES_OFFSET,
@@ -37,6 +44,10 @@ class InvalidUpload(Exception):
     def __init__(self, status: int, reason: str) -> None:
         self.status = status
         self.reason = reason
+
+
+class PDFNotFound(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -113,6 +124,7 @@ async def store_pdf(
             Document.id == document_id,
             Document.workspace_id == workspace_id,
             Document.status == "uploading",
+            Document.deletion_started_at.is_(None),
         )
     )
     if document is None:
@@ -127,10 +139,10 @@ async def store_pdf(
 
 async def list_documents(
     session: AsyncSession, owner_id: UUID, workspace_id: UUID, limit: int, offset: int
-) -> list[DocumentItem]:
+) -> DocumentList:
     if offset > MAX_POSTGRES_OFFSET:
         await require_active_workspace(session, owner_id, workspace_id)
-        return []
+        return DocumentList(items=[], jobs=[])
     # One statement distinguishes an empty page from a workspace that became inaccessible.
     page = (
         select(Document)
@@ -166,7 +178,7 @@ async def list_documents(
     rows = (await session.scalars(query)).all()
     if not rows:
         raise WorkspaceNotFound
-    return [
+    items = [
         (
             UploadedDocumentItem
             if row.document_type == "uploaded_pdf"
@@ -175,3 +187,88 @@ async def list_documents(
         for row in rows
         if row is not None
     ]
+    jobs = (
+        await session.execute(
+            select(IngestionJob, Company.ticker, Document.status)
+            .join(Workspace, Workspace.id == IngestionJob.workspace_id)
+            .outerjoin(Company, Company.id == IngestionJob.company_id)
+            .outerjoin(Document, Document.id == IngestionJob.document_id)
+            .where(
+                Workspace.id == workspace_id,
+                Workspace.owner_id == owner_id,
+                Workspace.deletion_started_at.is_(None),
+                relevant_jobs(),
+                or_(
+                    IngestionJob.kind == "sec",
+                    IngestionJob.pdf_id.in_(
+                        [
+                            item.id
+                            for item in items
+                            if item.document_type == "uploaded_pdf"
+                        ]
+                    ),
+                ),
+            )
+            .order_by(Company.ticker, IngestionJob.fiscal_year, IngestionJob.id)
+        )
+    ).all()
+    return DocumentList(
+        items=items,
+        jobs=[
+            DocumentJob(
+                **summarize(job, ticker).model_dump(),
+                document_available=status in {"stored", "uploaded"},
+            )
+            for job, ticker, status in jobs
+        ],
+    )
+
+
+async def delete_pdf(
+    session: AsyncSession,
+    owner_id: UUID,
+    workspace_id: UUID,
+    document_id: UUID,
+    storage_factory: StorageFactory,
+) -> None:
+    target = (
+        select(Document)
+        .where(
+            Document.workspace_id == workspace_id,
+            Document.id == document_id,
+            Document.document_type == "uploaded_pdf",
+        )
+        .execution_options(populate_existing=True)
+    )
+    workspace = await lock_workspace(session, owner_id, workspace_id)
+    document = await session.scalar(target)
+    if document is None:
+        raise PDFNotFound
+    if document.deletion_started_at is None:
+        now = datetime.now(UTC)
+        document.deletion_started_at = document.updated_at = now
+        if document.published_config is not None:
+            workspace.index_version += 1
+            workspace.updated_at = now
+        document.published_config = None
+        document.ingestion_status = "not_requested"
+        await session.execute(
+            delete(IngestionJob).where(
+                IngestionJob.workspace_id == workspace_id,
+                IngestionJob.pdf_id == document_id,
+            )
+        )
+        await refresh_workspace(session, workspace)
+        await session.commit()
+
+        workspace = await lock_workspace(session, owner_id, workspace_id)
+        document = await session.scalar(target)
+        if document is None:
+            return
+
+    if workspace.vector_collection_id is not None:
+        await delete_document_index(workspace.vector_collection_id, document_id)
+    async with storage_factory() as storage:
+        await storage.delete(document.storage_key)
+    await session.delete(document)
+    await session.commit()

@@ -9,16 +9,31 @@ import pytest
 from fastapi import HTTPException
 
 from app.ai import research_graph as graph
-from app.ai.research_intent import local_plan, plan_targets, validate_plan
+from app.ai.research_intent import (
+    comparative_plan,
+    local_plan,
+    plan_targets,
+    prepare_report_request,
+    risk_heading,
+    validate_plan,
+)
 from app.ai.research_model import GeminiResearchModel, ResearchInputTooLarge
 from app.api import research as research_api
-from app.schemas.research import ExcerptSelection, Plan, Target
+from app.schemas.research import (
+    Excerpt,
+    ExcerptSelection,
+    NarrativeDraft,
+    NarrativeReview,
+    Plan,
+    Target,
+)
 from app.schemas.retrieval import Passage, PassageSource, SearchRequest
 from app.services.financial_lookup import FactResults
-from app.services.research_errors import InvalidResearchOutput
+from app.services.research_errors import InvalidResearchOutput, ResearchRouteMismatch
 from app.services.research_evidence import (
     DocumentResults,
     ResearchScope,
+    research_narrative,
     select_excerpts,
 )
 from app.services.retrieval import Projection
@@ -69,6 +84,240 @@ class SelectionModel:
                 for row in payload["targets"]
             ]
         )
+
+    async def draft(self, payload, guard):
+        return NarrativeDraft(claims=[])
+
+    async def review(self, payload, guard):
+        return NarrativeReview(accepted_ids=[])
+
+
+FY24_PERFORMANCE = "Compare Apple and Microsoft's financial performance in FY2024."
+MULTI_YEAR = (
+    "Generate a comparative financial research report for Apple and Microsoft from FY2022 "
+    "to FY2024, covering revenue, net income, profitability, and growth trends."
+)
+FY24_RISKS = "Compare the major business risks and financial performance of Apple and Microsoft in FY2024."
+UNSUPPORTED_EPS = (
+    "Compare Apple and Microsoft's EPS and major business risks in FY2024."
+)
+UNSUPPORTED_TESLA = "Compare Apple and Tesla's financial performance in FY2024."
+VERIFY_SCOPE = frozenset({("AAPL", 2024), ("MSFT", 2024)})
+PERFORMANCE = {
+    "revenue",
+    "net_income",
+    "operating_income",
+    "net_profit_margin",
+    "operating_margin",
+}
+
+
+@pytest.mark.parametrize(
+    ("question", "years", "metrics", "risks"),
+    [
+        (FY24_PERFORMANCE, [2024], PERFORMANCE, False),
+        (
+            MULTI_YEAR,
+            [2022, 2023, 2024],
+            PERFORMANCE - {"operating_income"} | {"revenue_yoy"},
+            False,
+        ),
+        (FY24_RISKS, [2024], PERFORMANCE, True),
+    ],
+)
+def test_acceptance_questions(question, years, metrics, risks):
+    request = prepare_report_request(SearchRequest(query=question), VERIFY_SCOPE)
+    plan = comparative_plan(request)
+    assert plan.intent == "comparative"
+    assert plan.companies == ["AAPL", "MSFT"]
+    assert plan.years == years
+    assert set(plan.metrics) == metrics
+    assert plan.risks == risks
+    with pytest.raises(InvalidResearchOutput):
+        validate_plan(request, plan.model_copy(update={"metrics": []}))
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        (UNSUPPORTED_EPS, [("metric", "EPS")]),
+        (UNSUPPORTED_TESLA, [("company", "Tesla")]),
+        (
+            "Compare Apple and Straße’s financial performance in FY2024.",
+            [("company", "Straße")],
+        ),
+        (
+            "Compare financial performance of Apple and TSLA in FY2024.",
+            [("company", "TSLA")],
+        ),
+        ("Compare Apple with Tesla in FY2024.", [("company", "Tesla")]),
+        (
+            "Compare the risks and earnings per share for Apple and Microsoft in FY2024.",
+            [("metric", "earnings per share")],
+        ),
+        (
+            "Compare EPS and revenue for Apple and Tesla in FY2024.",
+            [("metric", "EPS"), ("company", "Tesla")],
+        ),
+    ],
+)
+def test_report_rejects_unsupported_items(question, expected):
+    with pytest.raises(ResearchRouteMismatch) as caught:
+        prepare_report_request(SearchRequest(query=question), VERIFY_SCOPE)
+    assert caught.value.code == "unsupported_question"
+    assert [
+        (item["kind"], item["label"]) for item in caught.value.unsupported_items
+    ] == expected
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Compare the risks to revenue and EPS for Apple and Microsoft in FY2024.",
+        "Compare the risks Apple and Microsoft disclosed about Tesla in FY2024.",
+        "Compare Apple and Microsoft’s exposure to risks of Tesla in FY2024.",
+        "Compare Apple and Microsoft's business risks in FY2024.",
+        "Compare Apple and Microsoft profitability in FY2024.",
+        "Compare AAPL and MSFT in FY2024 with evidence.",
+    ],
+)
+def test_report_preflight_preserves_supported_scope(question):
+    request = prepare_report_request(SearchRequest(query=question), VERIFY_SCOPE)
+    assert (
+        request.filters.companies is None
+    )  # Explicit names are not workspace defaults.
+
+
+def test_comparison_scope_ignores_a_company_mentioned_as_a_risk_subject():
+    request = SearchRequest(
+        query="Compare financial performance and risks for Apple in FY2024 related to Microsoft."
+    )
+    plan = comparative_plan(prepare_report_request(request, VERIFY_SCOPE))
+    assert plan.companies == ["AAPL"]
+    assert plan.risks
+
+
+def test_report_preflight_clarifies_unnamed_peers():
+    request = SearchRequest(
+        query="Compare Apple and its peers' financial performance in FY2024."
+    )
+    with pytest.raises(ResearchRouteMismatch) as caught:
+        prepare_report_request(request, VERIFY_SCOPE)
+    assert caught.value.code == "clarify_scope"
+
+
+def test_workspace_defaults_and_filing_targets():
+    scoped = prepare_report_request(
+        SearchRequest(
+            query="Compare financial performance, business drivers and risks."
+        ),
+        frozenset({("AAPL", 2024), ("MSFT", 2024)}),
+    )
+    plan = comparative_plan(scoped)
+    assert plan.years == [2024]
+    assert {
+        (target.ticker, target.document_topic)
+        for target in plan_targets(plan)
+        if target.metric == "document"
+    } == {
+        ("AAPL", "risk"),
+        ("MSFT", "risk"),
+        ("AAPL", "business"),
+        ("MSFT", "business"),
+    }
+    assert risk_heading("ITEM 1A. RIS K FACTORS")
+    assert risk_heading("Item 1A")
+    assert not risk_heading("Item 1A. Risk Factors 20")
+    assert not risk_heading("Item 1B. Unresolved Staff Comments")
+    assert (
+        comparative_plan(
+            SearchRequest(query="Compare Apple and Microsoft EBITDA in FY2024.")
+        ).clarification
+        == "unsupported_question"
+    )
+
+
+def test_narrative_checks_source_ids_scope_and_review(monkeypatch):
+    async def run():
+        @asynccontextmanager
+        async def sessions():
+            yield object()
+
+        async def guard(db, scope, *, documents):
+            assert documents
+
+        class Model:
+            async def draft(self, payload, check):
+                await check()
+                assert {source["ticker"] for source in payload["excerpts"]} == {
+                    "AAPL",
+                    "MSFT",
+                }
+                return NarrativeDraft(
+                    claims=[
+                        {
+                            "text": "Both companies disclose disruption risks.",
+                            "excerpt_ids": [1, 2],
+                        },
+                        {
+                            "text": "Both companies document significant losses.",
+                            "excerpt_ids": [1],
+                        },
+                        {"text": "Apple lost market share.", "excerpt_ids": [3]},
+                        {"text": "Microsoft lost 12% of sales.", "excerpt_ids": [2]},
+                        {
+                            "text": "Microsoft disclosed a supply disruption.",
+                            "excerpt_ids": [2],
+                        },
+                    ]
+                )
+
+            async def review(self, payload, check):
+                await check()
+                assert [claim["id"] for claim in payload["claims"]] == [1, 5]
+                return NarrativeReview(accepted_ids=[1])
+
+        monkeypatch.setattr("app.services.research_evidence.check_scope", guard)
+        targets = [
+            Target(
+                id=1, ticker="AAPL", year=2024, metric="document", document_topic="risk"
+            ),
+            Target(
+                id=2, ticker="MSFT", year=2024, metric="document", document_topic="risk"
+            ),
+        ]
+        excerpts = [
+            Excerpt(
+                target_id=target.id,
+                citation_id=uuid4(),
+                text="The company may face disruption.",
+            )
+            for target in targets
+        ]
+        scope = ResearchScope(uuid4(), uuid4(), frozenset(), Projection(0, None, None))
+        claims = await research_narrative(
+            sessions, scope, FY24_RISKS, targets, excerpts, Model(), seconds=1
+        )
+        assert [claim.excerpt_ids for claim in claims] == [[1, 2]]
+
+        class SlowModel(Model):
+            async def draft(self, payload, check):
+                await asyncio.sleep(1)
+
+        assert (
+            await research_narrative(
+                sessions,
+                scope,
+                FY24_RISKS,
+                targets,
+                excerpts,
+                SlowModel(),
+                seconds=0.01,
+            )
+            == []
+        )
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(

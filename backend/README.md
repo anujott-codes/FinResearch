@@ -250,6 +250,19 @@ including limited abuse-monitoring and legal-disclosure logging. Review the
 The default disallows hosted private-PDF ingestion. Routine tests use fixtures
 and send neither queries nor PDF text to the provider.
 
+After uploading a PDF on the Documents page, select it, confirm hosted
+processing, and choose **Index selected PDFs**. The document list recovers job
+progress from PostgreSQL after a reload. Use a PDF with selectable text.
+Scanned images and encrypted PDFs cannot be indexed by the current parser.
+
+The owner can delete a PDF from its document row. Confirm the filename to
+remove the PDF from subsequent retrieval and start cleanup. If the row shows
+**Cleanup pending**, use **Retry cleanup** after storage and Chroma recover.
+Operators can also run `uv --directory backend run --locked python -m app.workers.reconcile`
+from the repository root. The command recovers ingestion jobs and retries
+pending PDF cleanup. Existing saved responses follow their original retention
+rules. A removed PDF's evidence endpoint returns 404.
+
 Run the API as above and start the ingestion worker in a dedicated terminal
 from the root.
 
@@ -415,6 +428,11 @@ The workspace owner can search or resolve published PDF evidence without
 enabling its use in generated answers. Review [Gemini data use terms](https://ai.google.dev/gemini-api/terms)
 and [pricing](https://ai.google.dev/gemini-api/docs/pricing) before enabling
 the hosted routes.
+
+For a browser check, choose **Filing Q&A**, enable **Search uploaded PDFs
+only**, and ask about a distinctive phrase in an indexed PDF. Inspect the
+citation for the filename and page. Delete the PDF, then repeat the same
+question to verify that the deleted evidence is excluded.
 
 ### Try M4 retrieval
 

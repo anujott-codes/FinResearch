@@ -11,7 +11,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.ai.research_graph import ResearchRuntime
-from app.ai.research_intent import local_plan
+from app.ai.research_intent import comparative_plan, local_plan, prepare_report_request
 from app.api.auth import Access, Settings
 from app.api.dependencies import Database, Limit, Offset, Owner
 from app.api.streaming import EventStream, event
@@ -113,13 +113,14 @@ async def create_report(
     db: Database,
     settings: Settings,
 ) -> AcceptedRun:
-    await read_scope(db, owner_id, workspace_id)
+    scope = await read_scope(db, owner_id, workspace_id)
     await db.rollback()
     if not request.app.state.operations.research_background_enabled:
         raise HTTPException(503, {"code": "background_disabled"})
     if "\x00" in body.query:
         raise ResearchRouteMismatch("invalid_query")
-    plan = local_plan(body)
+    scoped = prepare_report_request(body, scope.pairs)
+    plan = local_plan(scoped) or comparative_plan(scoped)
     if plan is not None and plan.intent != "comparative":
         raise ResearchRouteMismatch(plan.clarification or "use_query")
     keys = request.headers.getlist("idempotency-key")

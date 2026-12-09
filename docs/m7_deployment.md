@@ -28,11 +28,22 @@ the SEC contact User-Agent, Gemini API key, research model and Q&A model. Run
 with a separate Compose project and unused loopback ports to avoid mixing
 its Chroma data with the fixture embedding identity.
 
+For authorized private uploads in the live local stack, set
+`ALLOW_HOSTED_PRIVATE_PDFS=true` in the private Compose environment file and
+recreate the API and ingestion worker. For hosted PDF answers, also set
+`ALLOW_HOSTED_PRIVATE_QA=true` and follow the provider data-use requirements in
+the [backend runbook](../backend/README.md#start-m4-retrieval-and-document-qa).
+Both flags default to off. Use a PDF with selectable text for verification.
+
 Run `npm ci` and `npx playwright install chromium` from `frontend/` before
 the browser check. Run `M7_WORKER_CONTROL=1 npm run test:e2e` with the fixture
-stack above. The test pauses the fixture research process to verify durable
-completion after navigating away. `M7_BROWSER_CHANNEL=chrome` uses an already
-installed Chrome during local verification.
+stack above. The tests pause fixture ingestion during a browser reload and
+fixture research during navigation. To include the private PDF workflow,
+prefix the fixture Compose startup command with
+`ALLOW_HOSTED_PRIVATE_PDFS=true ALLOW_HOSTED_PRIVATE_QA=true` and add
+`M7_PRIVATE_PDF=1` to the browser test command. The fixture adapters use
+synthetic PDF text and deterministic providers. Use `M7_BROWSER_CHANNEL=chrome`
+to run the tests with an installed copy of Chrome.
 
 ## Prepare EC2
 
@@ -91,10 +102,10 @@ reads through the application and confirm the bucket and dependency ports
 are private. The public `/health` route tests API liveness only.
 
 Schedule `compose exec -T ingestion python -m app.workers.reconcile` from a
-host timer using the same working directory and environment file. The
+host timer using the same working directory and environment file. This
+recovers stalled ingestion and retries pending PDF deletions. The
 Compose-managed research reconciler runs continuously. Use the backend
-runbook for specific stalled work and for rebuilding Chroma from canonical
-sources.
+runbook for rebuilding Chroma from canonical sources.
 
 ## Backup and rollback
 

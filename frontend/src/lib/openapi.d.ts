@@ -204,12 +204,29 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Uploaded */
-        get: operations["list_uploaded_api_v1_workspaces__workspace_id__documents_get"];
+        /** List Documents */
+        get: operations["list_documents_api_v1_workspaces__workspace_id__documents_get"];
         put?: never;
         /** Upload Pdf */
         post: operations["upload_pdf_api_v1_workspaces__workspace_id__documents_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/documents/{document_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Pdf */
+        delete: operations["delete_pdf_api_v1_workspaces__workspace_id__documents__document_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -546,10 +563,69 @@ export interface components {
              */
             password: string;
         };
+        /** DocumentJob */
+        DocumentJob: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "sec" | "pdf";
+            /** Ticker */
+            ticker: string | null;
+            /** Fiscal Year */
+            fiscal_year: number | null;
+            /** Pdf Id */
+            pdf_id: string | null;
+            /** Document Id */
+            document_id: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "processing" | "succeeded" | "failed";
+            /** Attempts */
+            attempts: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Next Attempt At */
+            next_attempt_at: string | null;
+            /** Error Code */
+            error_code: string | null;
+            /** Missing Metrics */
+            missing_metrics: string[];
+            /** Conflict Warnings */
+            conflict_warnings: string[];
+            /** Document Available */
+            document_available: boolean;
+        };
         /** DocumentList */
         DocumentList: {
             /** Items */
             items: (components["schemas"]["UploadedDocumentItem"] | components["schemas"]["FilingDocumentItem"])[];
+            /** Jobs */
+            jobs: components["schemas"]["DocumentJob"][];
         };
         /** DocumentResponse */
         DocumentResponse: {
@@ -1056,6 +1132,22 @@ export interface components {
             excerpts: components["schemas"]["Excerpt"][];
             /** Gaps */
             gaps: components["schemas"]["Gap"][];
+            /** Findings */
+            findings?: components["schemas"]["ReportFinding"][];
+        };
+        /** ReportFinding */
+        ReportFinding: {
+            /**
+             * Section
+             * @enum {string}
+             */
+            section: "Executive summary" | "Growth and profitability" | "Multi-year trends" | "Business performance" | "Business risks" | "Comparative findings";
+            /** Text */
+            text: string;
+            /** Target Ids */
+            target_ids: number[];
+            /** Citation Ids */
+            citation_ids: string[];
         };
         /** ReportSection */
         ReportSection: {
@@ -1063,7 +1155,7 @@ export interface components {
              * Title
              * @enum {string}
              */
-            title: "Financial comparison" | "Filing evidence";
+            title: "Executive summary" | "Financial comparison" | "Growth and profitability" | "Multi-year trends" | "Filing evidence" | "Business performance" | "Business risks" | "Comparative findings";
             /** Target Ids */
             target_ids: number[];
         };
@@ -1221,6 +1313,8 @@ export interface components {
             metric: ("revenue" | "net_income" | "operating_income" | "total_assets" | "total_liabilities") | ("revenue_yoy" | "net_profit_margin" | "operating_margin" | "revenue_cagr") | "document";
             /** Start Year */
             start_year?: number | null;
+            /** Document Topic */
+            document_topic?: ("risk" | "business") | null;
         };
         /** TokenResponse */
         TokenResponse: {
@@ -1274,6 +1368,8 @@ export interface components {
              * @enum {string}
              */
             ingestion_status: "not_requested" | "queued" | "processing" | "indexed" | "failed";
+            /** Deletion Started At */
+            deletion_started_at: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -1755,7 +1851,7 @@ export interface operations {
             };
         };
     };
-    list_uploaded_api_v1_workspaces__workspace_id__documents_get: {
+    list_documents_api_v1_workspaces__workspace_id__documents_get: {
         parameters: {
             query?: {
                 limit?: number;
@@ -1815,6 +1911,36 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DocumentResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_pdf_api_v1_workspaces__workspace_id__documents__document_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

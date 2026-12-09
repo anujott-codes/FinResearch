@@ -234,6 +234,7 @@ Base path `/api/v1`. Use Pydantic request/response models; consistent error form
 | GET | /workspaces/{id}/deletion | Read owner-only pending cleanup status |
 | POST | /workspaces/{id}/documents | Upload document |
 | GET | /workspaces/{id}/documents | List documents |
+| DELETE | /workspaces/{id}/documents/{document_id} | Delete a private PDF or retry pending cleanup |
 | POST | /workspaces/{id}/ingest | Start ingestion (202) |
 | GET | /jobs/{id} | Job status |
 | POST | /workspaces/{id}/query | Simple research query |

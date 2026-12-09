@@ -14,9 +14,14 @@ from sqlalchemy.exc import OperationalError
 from test_financial_facts import source_inputs
 from test_research_graph import (
     COMPARISON,
+    FY24_PERFORMANCE,
+    FY24_RISKS,
     MIXED_PLAN,
     MIXED_QUESTION,
+    MULTI_YEAR,
     RISK_QUESTION,
+    UNSUPPORTED_EPS,
+    UNSUPPORTED_TESLA,
     SelectionModel,
 )
 from test_retrieval_api import (
@@ -36,6 +41,7 @@ from app.db.models import (
     Workspace,
 )
 from app.main import app
+from app.schemas.retrieval import SearchRequest
 from app.services import research_runs
 from app.services.financial_facts import normalize, persist_facts
 from app.workers import research_tasks
@@ -238,6 +244,100 @@ def test_postgres_only_m5_financials(auth_env, monkeypatch):
     asyncio.run(run())
 
 
+def test_unsupported_report_rejected_before_admission_and_after_legacy_admission(
+    auth_env, monkeypatch
+):
+    monkeypatch.setenv("RESEARCH_BACKGROUND_ENABLED", "true")
+    dispatched = []
+
+    async def deliver(db, delivery):
+        dispatched.append(delivery)
+
+    class UnusedModel:
+        async def plan(self, payload, guard):
+            pytest.fail("Unsupported input must be rejected before hosted planning")
+
+    class Control:
+        async def publish(self, channel, event):
+            pass
+
+    @asynccontextmanager
+    async def fixture_resources(settings):
+        yield None, UnusedModel(), Control(), None
+
+    monkeypatch.setattr("app.api.research.dispatch", deliver)
+    monkeypatch.setattr(research_tasks, "worker_resources", fixture_resources)
+
+    async def run():
+        async with api_client() as client:
+            owner_id, owner = await register(client)
+            workspace, base = await provision(client, owner)
+            for query, kind, label in (
+                (UNSUPPORTED_EPS, "metric", "EPS"),
+                (UNSUPPORTED_TESLA, "company", "Tesla"),
+            ):
+                response = await client.post(
+                    f"{base}/research", headers=owner, json={"query": query}
+                )
+                assert response.status_code == 422
+                assert response.json()["detail"] == {
+                    "code": "unsupported_question",
+                    "unsupported_items": [{"kind": kind, "label": label}],
+                }
+            assert not dispatched
+            history = await client.get(f"{base}/research", headers=owner)
+            assert history.json()["items"] == []
+
+            async with app.state.session_factory() as db:
+                accepted, delivery = await research_runs.admit(
+                    db,
+                    owner_id,
+                    workspace,
+                    SearchRequest(query=UNSUPPORTED_EPS),
+                    None,
+                    uuid4(),
+                )
+            await research_tasks.execute(delivery)
+            response = await client.get(
+                f"/api/v1/research/{accepted.run_id}", headers=owner
+            )
+            assert response.json()["status"] == "failed"
+            assert response.json()["error"] == {"code": "unsupported_question"}
+            history = await client.get(
+                f"{base}/research", headers=owner, params={"view": "reports"}
+            )
+            assert history.json()["items"] == []
+
+            response = await client.patch(
+                base, headers=owner, json={"companies": ["AAPL"]}
+            )
+            assert response.status_code == 200
+            await seed_facts()
+            response = await client.post(
+                f"{base}/research", headers=owner, json={"query": FY24_PERFORMANCE}
+            )
+            assert response.status_code == 202
+            await research_tasks.execute(dispatched[-1])
+            response = await client.get(
+                f"/api/v1/research/{response.json()['run_id']}", headers=owner
+            )
+            result = response.json()
+            assert result["outcome"] == "partial"
+            saved = await client.get(
+                f"/api/v1/reports/{result['report_id']}", headers=owner
+            )
+            report = saved.json()["report"]
+            targets = {target["id"]: target for target in report["targets"]}
+            assert len(report["gaps"]) == 5
+            assert all(
+                gap["code"] == "out_of_scope"
+                and targets[gap["target_id"]]["ticker"] == "MSFT"
+                for gap in report["gaps"]
+            )
+
+    asyncio.run(run())
+
+
 @pytest.mark.retrieval
 def test_public_research_report_and_saved_visibility(chroma_url, monkeypatch):
     monkeypatch.setenv("RESEARCH_BACKGROUND_ENABLED", "true")
@@ -366,6 +466,50 @@ def test_public_research_report_and_saved_visibility(chroma_url, monkeypatch):
                     repeat["status"] == "completed"
                     and repeat["report_id"] != body["report_id"]
                 )
+
+                for question in (FY24_PERFORMANCE, MULTI_YEAR, FY24_RISKS):
+                    _, result = await submit({"query": question})
+                    assert result["status"] == "completed", result
+                    saved_query = (
+                        await client.get(
+                            f"/api/v1/reports/{result['report_id']}", headers=owner
+                        )
+                    ).json()
+                    content = saved_query["report"]
+                    sections = {section["title"] for section in content["sections"]}
+                    assert {
+                        "Executive summary",
+                        "Financial comparison",
+                        "Growth and profitability",
+                    } <= sections
+                    assert ("Multi-year trends" in sections) == (question == MULTI_YEAR)
+                    assert ("Business risks" in sections) == (question == FY24_RISKS)
+                    assert {
+                        excerpt["citation_id"] for excerpt in content["excerpts"]
+                    } <= {citation["id"] for citation in saved_query["citations"]}
+                    if question == MULTI_YEAR:
+                        assert {target["year"] for target in content["targets"]} == {
+                            2022,
+                            2023,
+                            2024,
+                        }
+                        assert any(
+                            value["value"] == "15.6700"
+                            for value in content["calculations"]
+                        )
+                    if question == FY24_RISKS:
+                        assert len(content["excerpts"]) == 2
+                    assert {value["value"] for value in content["facts"]} >= {
+                        "391035000000",
+                        "245122000000",
+                        "93736000000",
+                        "88136000000",
+                    }
+                    assert all(
+                        set(finding["citation_ids"])
+                        <= {citation["id"] for citation in saved_query["citations"]}
+                        for finding in content["findings"]
+                    )
 
                 select_excerpts = model.select
 

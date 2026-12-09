@@ -4,6 +4,7 @@ import socket
 import subprocess
 import sys
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -12,8 +13,9 @@ from uuid import UUID
 import boto3
 import httpx
 import pytest
-from m3_support import FIXTURES, MANIFEST, text_pdf
+from m3_support import FIXTURES, MANIFEST, TestEmbedder, text_pdf
 from sqlalchemy import select
+from test_retrieval_api import TestAnswer
 from test_workspace_documents import api_client, register, upload
 
 from app.ai.indexing import COLLECTIONS, collection_name
@@ -243,6 +245,12 @@ def test_real_broker_worker_storage_and_chroma(live_worker, monkeypatch):
                 assert accepted.status_code == 202, accepted.text
                 jobs = await poll(client, owner, accepted.json()["jobs"], log)
                 assert all(job["status"] == "succeeded" for job in jobs), jobs
+                filing_id = next(
+                    job["document_id"] for job in jobs if job["kind"] == "sec"
+                )
+                assert (
+                    await client.delete(f"{url}/documents/{filing_id}", headers=owner)
+                ).status_code == 404
                 assert (
                     await client.get(f"/api/v1/jobs/{jobs[0]['id']}", headers=foreign)
                 ).status_code == 404
@@ -365,6 +373,161 @@ def test_real_broker_worker_storage_and_chroma(live_worker, monkeypatch):
             async with app.state.session_factory() as db:
                 assert await db.get(Workspace, workspace_id) is None
                 assert await db.scalar(select(FinancialFact.id).limit(1))
+
+    asyncio.run(run())
+
+
+def test_pdf_deletion_cleans_real_projection_and_invalidates_cached_evidence(
+    live_worker, monkeypatch
+):
+    fault, log = live_worker
+
+    class QueryFixture(TestEmbedder):
+        query_version = "pdf-deletion-test-v1"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def embed_query(self, query):
+            self.calls += 1
+            return (await self.embed([query], None))[0]
+
+    for key, value in {
+        "RETRIEVAL_ENABLED": "true",
+        "DOCUMENT_QA_ENABLED": "true",
+        "ALLOW_HOSTED_PRIVATE_QA": "true",
+        "M6_CACHE_ENABLED": "true",
+        "M6_CACHE_URL": os.environ["INGESTION_CACHE_URL"],
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    async def run():
+        async with (
+            api_client() as client,
+            httpx.AsyncClient(
+                base_url=os.environ["CHROMA_URL"], trust_env=False
+            ) as http,
+        ):
+            _, owner = await register(client)
+            url = await workspace(client, owner, ["AAPL"], [2024])
+            workspace_id = UUID(url.rsplit("/", 1)[-1])
+            configured = app.state.retrieval_resources
+            embedder = QueryFixture()
+            monkeypatch.setattr(
+                app.state,
+                "retrieval_resources",
+                replace(
+                    configured,
+                    clients=replace(configured.clients, embedder=embedder),
+                    generator=TestAnswer(),
+                ),
+            )
+
+            async def index_pdf(state):
+                response = await upload(client, url, owner, text_pdf())
+                assert response.status_code == 201
+                document_id = response.json()["id"]
+                started = await client.post(
+                    f"{url}/ingest",
+                    headers=owner,
+                    json={"include_sec": False, "document_ids": [document_id]},
+                )
+                assert started.status_code == 202
+                [job] = await poll(client, owner, started.json()["jobs"], log)
+                assert job["status"] == state
+                return UUID(document_id)
+
+            try:
+                pdf_id = await index_pdf("succeeded")
+                fault.write_text("index-failure")
+                draft_id = await index_pdf("failed")
+                config = await collection(http, workspace_id)
+                vectors = f"{COLLECTIONS}/{config['id']}"
+
+                async def has_vectors(document_id):
+                    response = await http.post(
+                        f"{vectors}/get",
+                        json={"where": {"document_id": str(document_id)}},
+                    )
+                    response.raise_for_status()
+                    return bool(response.json()["ids"])
+
+                assert await has_vectors(pdf_id)
+                assert await has_vectors(draft_id)
+                body = {
+                    "query": "What does the PDF say?",
+                    "filters": {"document_type": "uploaded_pdf"},
+                }
+                for _ in range(2):
+                    response = await client.post(
+                        f"{url}/query", headers=owner, json=body
+                    )
+                    assert response.status_code == 200, response.text
+                    answer = response.json()
+                    assert answer["status"] == "answered"
+                    [citation] = answer["citations"]
+                    assert citation["document_id"] == str(pdf_id)
+                    assert citation["source"]["page"] == 1
+                    assert "Private PDF fixture text" in citation["content"]
+                assert embedder.calls == 1
+
+                async def unavailable(*_args):
+                    raise IngestionError("index_unavailable", retryable=True)
+
+                target = f"{url}/documents/{pdf_id}"
+                async with app.state.session_factory() as db:
+                    key = (await db.get(Document, pdf_id)).storage_key
+                with monkeypatch.context() as patch:
+                    patch.setattr(
+                        "app.services.documents.delete_document_index", unavailable
+                    )
+                    assert (
+                        await client.delete(target, headers=owner)
+                    ).status_code == 503
+                assert await has_vectors(pdf_id)
+                response = await client.post(f"{url}/query", headers=owner, json=body)
+                assert response.status_code == 200
+                assert response.json()["status"] == "insufficient_evidence"
+                assert response.json()["citations"] == []
+                assert response.json()["index_version"] == answer["index_version"] + 1
+                evidence = f"{url}/evidence/{citation['evidence_id']}"
+                assert (await client.get(evidence, headers=owner)).status_code == 404
+                assert (await client.delete(target, headers=owner)).status_code == 204
+                assert not await has_vectors(pdf_id)
+                assert await has_vectors(draft_id)
+                assert (
+                    await client.delete(f"{url}/documents/{draft_id}", headers=owner)
+                ).status_code == 204
+                assert not await has_vectors(draft_id)
+
+                async with app.state.session_factory() as db:
+                    assert await db.get(Document, pdf_id) is None
+                    assert await db.get(Document, draft_id) is None
+                    assert (
+                        await db.get(DocumentChunk, UUID(citation["evidence_id"]))
+                        is None
+                    )
+                with closing(
+                    boto3.client(
+                        "s3",
+                        endpoint_url=os.environ["STORAGE_ENDPOINT_URL"],
+                        aws_access_key_id=os.environ[
+                            "TEST_STORAGE_READER_ACCESS_KEY_ID"
+                        ],
+                        aws_secret_access_key=os.environ[
+                            "TEST_STORAGE_READER_SECRET_ACCESS_KEY"
+                        ],
+                        region_name="us-east-1",
+                    )
+                ) as reader:
+                    response = await asyncio.to_thread(
+                        reader.list_objects_v2,
+                        Bucket=os.environ["STORAGE_BUCKET"],
+                        Prefix=key,
+                    )
+                assert response["KeyCount"] == 0
+            finally:
+                assert (await client.delete(url, headers=owner)).status_code == 204
 
     asyncio.run(run())
 
